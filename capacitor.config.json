@@ -1,0 +1,9 @@
+{
+  "appId": "com.varun.gainforge",
+  "appName": "GainForge",
+  "webDir": "www",
+  "android": { "backgroundColor": "#0d0e10" },
+  "plugins": {
+    "LocalNotifications": { "iconColor": "#4ade80" }
+  }
+}
