@@ -33,19 +33,19 @@ const Notify = (() => {
       const di = Engine.weekdayIdx(date);
       const pd = Engine.programDay(profile, date);
       if (!pd.started || pd.finished) continue;
-      const plan = App.planFor(date);
+      const plan = App.planFor(date), c = App.dayCfg(date), al = App.alarmsOn();
       const base = i * 20;
       if (r.meals) plan.meals.forEach((m, k) => out.push({
         id: base + k + 1, at: atTime(date, m.slot.time),
         title: `${m.slot.icon} ${m.slot.label}: ${m.name}`,
         body: m.items.map(it => `${FOODS[it.id].name.split(' (')[0]} ${Engine.fmtQty(it.id, it.qty)}`).join(' · ') + ` — ${Math.round(m.total.kcal)} kcal`,
       }));
-      if (r.workout) {
+      if (r.workout && !(al.workout && c.workout)) {
         const w = Engine.workoutFor(profile, date);
-        out.push({ id: base + 10, at: atTime(date, r.workoutTime), title: w.rest ? '🚶 Recovery day' : `💪 Workout time: ${w.title}`, body: w.rest ? `${App.walksFor(date).map(x => `${x.time} ${x.title.toLowerCase()} ${x.mins} min`).join(' · ')} + stretching. Still hit your food targets!` : `${w.focus} · ${w.list.length} exercises · ${w.phase.name} phase` });
+        out.push({ id: base + 10, at: atTime(date, c.workout || '17:30'), title: w.rest ? '🚶 Recovery day' : `💪 Workout time: ${w.title}`, body: w.rest ? `${App.walksFor(date).map(x => `${x.time} ${x.title.toLowerCase()} ${x.mins} min`).join(' · ')} + stretching. Still hit your food targets!` : `${w.focus} · ${w.list.length} exercises · ${w.phase.name} phase` });
       }
       if (r.water && i < 7) {
-        const glasses = Math.ceil(t.waterL * 4), [wh, wm] = r.wake.split(':').map(Number), [sh, sm] = r.sleep.split(':').map(Number);
+        const glasses = Math.ceil(t.waterL * 4), [wh, wm] = c.wake.split(':').map(Number), [sh, sm] = c.sleep.split(':').map(Number);
         const start = wh * 60 + wm + 60, end = sh * 60 + sm - 60, isToday = i === 0;
         const had = isToday ? ((state.logs[Engine.fmtDate(date)] || {}).water || 0) : 0;
         let k = 0;
@@ -58,7 +58,7 @@ const Notify = (() => {
       }
       if (r.mind) {
         const mt = ['478', 'scan', 'gratitude'][i % 3], mm = MIND.find(x => x.id === mt);
-        out.push({ id: base + 12, at: atTime(date, r.mindTime), title: `🧘 Wind-down: ${mm.name}`, body: `Bedtime unwind flow (8 min) + ${mm.mins[0]}–${mm.mins[1]} min ${mm.name.toLowerCase()}. ${mm.why.split('.')[0]}.` });
+        out.push({ id: base + 12, at: atTime(date, c.mind), title: `🧘 Wind-down: ${mm.name}`, body: `Bedtime unwind flow (8 min) + ${mm.mins[0]}–${mm.mins[1]} min ${mm.name.toLowerCase()}. ${mm.why.split('.')[0]}.` });
       }
       if (r.prep) {
         const tomorrow = Engine.addDays(date, 1);

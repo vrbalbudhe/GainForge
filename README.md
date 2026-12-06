@@ -1,6 +1,43 @@
 # GainForge — personal muscle & weight-gain coach
 
-An Android app (Capacitor + plain HTML/CSS/JS) built for one goal: **60 kg → 64 kg in 8 weeks** with home workouts and home-cooked food on a student budget. Everything is editable in the app (⚙️ → Edit profile).
+An Android app (Capacitor + plain HTML/CSS/JS) built for one goal: **60 kg → 64 kg in 8 weeks** with home workouts and home-cooked food on a student budget. Everything is editable in the app (Settings → your profile).
+
+## ⬇️ Download the app
+
+**[Download GainForge.apk (v2.0, Android 8+)](https://github.com/vrbalbudhe/GainForge/raw/main/release/GainForge.apk)** · about 28 MB
+
+1. Open the link above on your Android phone and download the file.
+2. Tap the downloaded `GainForge.apk`. If Android asks, allow **Install unknown apps** for your browser or file manager.
+3. Tap **Install**. Updating over an older GainForge keeps all your data.
+4. Open GainForge and allow **notifications** and **alarms & reminders** when asked.
+
+On Redmi / MIUI phones also set **App info → GainForge → Battery saver → No restrictions** and turn on **Autostart**, so reminders and alarms ring on time.
+
+> This is a debug-signed build for personal use, not a Play Store release. Android may warn that it is from an unknown developer; that is expected for apps installed outside the Play Store.
+
+## What's new in 2.0
+- **Premium design system:** one set of spacing (4-pt grid), radius, type and colour tokens across every screen; a refined light and dark theme; 6 accent colours; a floating tab bar; and a glass-effect header.
+- **Premium icons:** every emoji in the app is now a crisp Lucide line icon, tinted by meaning (water blue, protein orange, sleep violet…). Phone notifications keep their emojis.
+- **Proper navigation:** every screen has its own tabs instead of one long page.
+  - Today: Overview, Day pack, Meals, Tonight
+  - Plan: Week plan, Supplements
+  - Recipes: Recipes, Saved, Eat smart
+  - Train: Workout, Program, Yoga (Flows, Pose library), Mind
+  - Shop: Tomorrow, This week, Next week, Batch cook
+  - Stats: Overview, Body, Photos, Report, Analysis
+  - Android Back goes back one level.
+- **Smart weekly schedule:** each weekday gets its own wake, workout and sleep time.
+  - Weekends let you sleep in an hour, Saturday training moves earlier, and rest days have no workout.
+  - The 6 meal times are calculated from each day: breakfast 1 h after waking, a pre-workout snack 1 h before training, a shake after it, and dinner 2 h before bed.
+  - Walks, yoga, water reminders and alarms all follow the schedule. Edit any day in Settings → Weekly schedule; the rest re-plans itself.
+- **Self-managing alarms:** GainForge rings its own wake-up, workout and (optional) wind-down alarms from the weekly schedule.
+  - They ring on the alarm volume, even on silent, and show a full-screen Snooze / Dismiss screen over the lock screen.
+  - They come back after a phone restart, and they update themselves when your times change: no Clock-app duplicates and nothing to do by hand.
+- **More settings:**
+  - Look: theme, accent colour, pure-black dark mode, colourful or accent-only icons, text size (4 steps), comfortable or compact density.
+  - Feedback: animations, celebrations, haptic feedback, voice.
+  - Behaviour: start screen, alarm choices and snooze length.
+  - Settings is organised into pages instead of one long sheet.
 
 ## Your nutrition analysis (defaults: 21 y, 170 cm, 60 kg, moderately active)
 
@@ -39,7 +76,7 @@ Non-veg · **Hybrid** · Eggetarian · Vegetarian. **Hybrid** lets you choose yo
 - **🎒 Today's pack**: one timeline for the whole day — wake-up, morning yoga, walks, all 6 meals, creatine/whey (optional), workout, Vajrasana after dinner, bedtime unwind and lights-off. Tap to tick, ▶ to start yoga or a walk timer.
 - **🕉️ Train → Yoga**: 20 animated poses — Surya Namaskar (all 12 positions with a live caption), Tadasana, Vrikshasana, Virabhadrasana, Utkatasana, Bhujangasana, Dhanurasana, Paschimottanasana, Vajrasana, Balasana, cat-cow, downward dog, Naukasana, Malasana, Setu Bandhasana, Pawanmuktasana, Shavasana, Sukhasana + Anulom Vilom, and akhada Hindu push-ups (dand) and Hindu squats (baithak). Guided flows with countdown and voice: Sunrise, Leg-day, Recovery, Akhada finisher, After-meal, Bedtime.
 - **🚶 Walk plan**: 10 min after lunch, 10–15 min after dinner, 25–35 min brisk morning walk on rest days (grows by phase), step goal per day; each walk has a timer that ticks itself off.
-- **⏰ Alarms**: wake-up (daily) and workout (Mon/Tue/Thu/Fri/Sat) are set in the phone's Clock app automatically; everything else is a high-priority notification (~160 for the next 7 days).
+- **⏰ Alarms**: wake-up (every day), workout (training days) and an optional wind-down alarm, all rung by GainForge itself from your weekly schedule and kept in sync automatically. Everything else is a high-priority notification, scheduled 14 days ahead.
 - **📈 Progressive overload**: every exercise has a level ladder (e.g. wall → knee → standard → decline → archer push-ups). Log reps in your last set; hit the top of the range twice → "Ready! Level up".
 - **⚡ Calorie catch-up**: when you fall behind, suggests 3 quick combos from food you have (no-fridge aware) and logs them in one tap.
 - **😴 Sleep log** (morning card), **📸 progress photos** with before/after slider (stored only on the phone), **🏆 XP, levels, 18 badges, confetti** and a **weekly report card** (A–F grades + one focus tip).
@@ -49,7 +86,7 @@ Non-veg · **Hybrid** · Eggetarian · Vegetarian. **Hybrid** lets you choose yo
 - **🧩 Home-screen widget** (long-press home screen → Widgets → GainForge): calories, protein, water, next item, and a +1 💧 button.
 - **💾 Backups**: automatic daily backup on the phone (keeps 7) + Export file → Google Drive / Restore file. **💊 Supplements** guide (creatine, whey) with reminders.
 
-## Build & install
+## Build it yourself
 ```powershell
 cd nutrition-app
 npx cap sync android
@@ -65,6 +102,10 @@ Notes for this PC/phone:
 - `www/js/engine.js`: calorie/macro maths, portion scaling, groceries, program timeline
 - `www/js/recipes.js`: recipe generator and the eat-smart guide
 - `www/js/notify.js`: reminder scheduling
-- `www/js/app.js`: UI
+- `www/js/app.js`: UI, navigation, settings, weekly schedule, alarm sync
+- `www/js/icons.js`: Lucide icons (ISC licence) and the emoji → icon swap
+- `www/css/styles.css`: the design system (tokens, light/dark, accents)
+- `android/app/src/main/java/com/varun/gainforge/`: native widget, alarm engine (`GainAlarms`, `AlarmReceiver`, `AlarmBootReceiver`) and the ring screen (`AlarmActivity`)
+- `release/GainForge.apk`: the downloadable build
 
 *General fitness guidance for a healthy young adult, not medical advice.*

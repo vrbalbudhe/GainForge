@@ -2,6 +2,7 @@
 
 const App = (() => {
   const KEY = 'gainforge_v1';
+  const VERSION = '2.0';
   const $ = s => document.querySelector(s);
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const DAYS_FULL = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -29,6 +30,10 @@ const App = (() => {
     pantry: {},        // foodId -> true (already at home)
     budget: 0,         // weekly grocery budget in ₹ (0 = not set)
     busy: null,        // {until: 'YYYY-MM-DD'} exam / busy-week mode
+    // look & feel: accent colour, pure-black dark, text size, density, icon colours, motion, celebrations, haptics, start screen
+    alarm: { wake: true, workout: true, bed: false, snooze: 10 }, // GainForge rings these itself, from the weekly schedule
+    week: [],          // per-weekday overrides [{wake, workout, sleep}] on top of the smart schedule
+    ui: { accent: 'lime', black: false, text: 'm', density: 'comfy', icons: 'color', motion: true, celebrate: true, haptics: true, start: 'today' },
     reminders: { enabled: true, meals: true, workout: true, water: true, prep: true, shopping: true, weighin: true, workoutTime: '18:00', prepTime: '21:30', shopDay: 6, waterEvery: 90, wake: '07:00', sleep: '23:00', mind: true, mindTime: '22:30', pack: true },
   });
 
@@ -43,7 +48,7 @@ const App = (() => {
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(KEY));
-      if (s) { const d = defaults(); return { ...d, ...s, reminders: { ...d.reminders, ...(s.reminders || {}) } }; }
+      if (s) { const d = defaults(); return { ...d, ...s, ui: { ...d.ui, ...(s.ui || {}) }, alarm: { ...d.alarm, ...(s.alarm || {}) }, reminders: { ...d.reminders, ...(s.reminders || {}) } }; }
     } catch (e) { /* corrupted -> fresh */ }
     return defaults();
   }
@@ -64,7 +69,7 @@ const App = (() => {
   const DT = { nonveg: ['🍗', 'Non-veg day'], egg: ['🥚', 'Veg + egg day'], veg: ['🥦', 'Veg day'] };
   const dayBadge = di => { if (S.profile.diet !== 'hybrid') return ''; const [e, l] = DT[Engine.dietFor(S.profile, di)]; return `<span class="pill ${l === 'Non-veg day' ? 'amber' : 'green'}">${e} ${l}</span>`; };
   const swapsFor = date => S.swaps[Engine.fmtDate(date)];
-  const planFor = date => Engine.dayPlan(Engine.weekdayIdx(date), S.profile, targetsNow(), swapsFor(date));
+  const planFor = date => withTimes(Engine.dayPlan(Engine.weekdayIdx(date), S.profile, targetsNow(), swapsFor(date)), date);
   function eatenOn(date) {
     const L = log(Engine.fmtDate(date)), plan = planFor(date);
     const z = { kcal: 0, p: 0, c: 0, f: 0 };
@@ -75,17 +80,32 @@ const App = (() => {
 
   /* ---------- helpers ---------- */
   function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200); }
-  function reschedule() { Notify.scheduleAll(S).catch(e => console.warn('notify', e)); }
+  function reschedule() { Notify.scheduleAll(S).catch(e => console.warn('notify', e)); syncAlarms(); }
   function openSheet(html) { $('#sheet').innerHTML = html; $('#modal').classList.remove('hidden'); $('#sheet').scrollTop = 0; return $('#sheet'); }
   function closeSheet() { $('#modal').classList.add('hidden'); if (typeof ys !== 'undefined' && ys) stopYoga(); if (typeof ms !== 'undefined' && ms) { stopMind(true); render(); } }
   const sheetOpen = () => !$('#modal').classList.contains('hidden');
 
   function applyTheme() {
     const dark = S.theme === 'dark' || (S.theme === 'system' && !matchMedia('(prefers-color-scheme: light)').matches);
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#0d0e10' : '#f2f3ee';
-    try { const sb = window.Capacitor && window.Capacitor.Plugins.StatusBar; if (sb) { sb.setStyle({ style: dark ? 'DARK' : 'LIGHT' }); sb.setBackgroundColor({ color: dark ? '#0d0e10' : '#f2f3ee' }); } } catch (e) {}
+    const u = S.ui, de = document.documentElement.dataset;
+    de.theme = dark ? 'dark' : 'light'; de.accent = u.accent; de.black = u.black ? '1' : '0'; de.text = u.text;
+    de.density = u.density; de.icons = u.icons; de.motion = u.motion ? '1' : '0';
+    const bar = dark ? (u.black ? '#000000' : '#0a0b0d') : '#f3f4f6';
+    if (applyTheme.last === bar + de.theme) return; applyTheme.last = bar + de.theme;
+    const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = bar;
+    try { const sb = window.Capacitor && window.Capacitor.Plugins.StatusBar; if (sb) { sb.setStyle({ style: dark ? 'DARK' : 'LIGHT' }); sb.setBackgroundColor({ color: bar }); } } catch (e) {}
   }
+  /** Short vibration, if the user keeps haptics on. kind: 'tap' | 'ok' | 'done' or a pattern array. */
+  function buzz(kind = 'tap') {
+    if (!S.ui.haptics) return;
+    try {
+      const H = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Haptics;
+      if (H && Array.isArray(kind)) return navigator.vibrate && navigator.vibrate(kind);
+      if (H) return kind === 'tap' ? H.impact({ style: 'LIGHT' }) : H.notification({ type: 'SUCCESS' });
+      navigator.vibrate && navigator.vibrate(Array.isArray(kind) ? kind : kind === 'tap' ? 8 : [40, 30, 80]);
+    } catch (e) {}
+  }
+  const IC = (n, c) => Icons.ic(n, c);
 
   /* ================= ONBOARDING / PROFILE ================= */
   function onboarding(edit = false) {
@@ -113,13 +133,13 @@ const App = (() => {
         <div class="diet-opts">
           ${[['nonveg', '🍗 Non-veg'], ['hybrid', '🔀 Hybrid'], ['egg', '🥚 Eggetarian'], ['veg', '🥦 Vegetarian']].map(([k, l]) => `<button data-diet="${k}" class="${p.diet === k ? 'active' : ''}">${l}</button>`).join('')}
         </div>
-        <div id="hyb" class="card" style="margin-top:10px;${p.diet === 'hybrid' ? '' : 'display:none'}">
+        <div id="hyb" class="card" style="margin-top:12px;${p.diet === 'hybrid' ? '' : 'display:none'}">
           <div style="font-weight:700">🔀 Hybrid: pick your non-veg days</div>
-          <div class="small muted" style="margin:4px 0 10px">Chicken/fish on these days, vegetarian on the rest (e.g. skip non-veg on Tue/Thu/Sat). Every day still hits your protein target.</div>
+          <div class="small muted" style="margin:4px 0 12px">Chicken/fish on these days, vegetarian on the rest (e.g. skip non-veg on Tue/Thu/Sat). Every day still hits your protein target.</div>
           <div class="fchips" style="flex-wrap:wrap">${DAYS.map((d, i) => `<button class="fchip ${nvDays.includes(i) ? 'active' : ''}" data-nvd="${i}">${d}</button>`).join('')}</div>
           <div class="toggle" style="border:0;padding-bottom:0"><div><div>Eggs on veg days</div><div class="small muted">Off = pure vegetarian (paneer/soya) on veg days</div></div><button class="switch ${eggOnVeg ? 'on' : ''}" id="eggSw" aria-label="Eggs on veg days"></button></div>
         </div>
-        <div style="height:18px"></div>
+        <div style="height:20px"></div>
         <button class="btn" id="o_save">${edit ? 'Save changes' : 'Generate my plan →'}</button>
         ${edit ? '<div style="height:8px"></div><button class="btn ghost" id="o_cancel">Cancel</button>' : ''}
       </div>`;
@@ -159,9 +179,33 @@ const App = (() => {
     const perish = Engine.groceries([{ di: ti, ov: swapsFor(tomorrow) }], S.profile, t).filter(g => g.perishable);
     const setsDone = Object.values(L.sets).reduce((a, b) => a + b, 0), setsTotal = w.list.reduce((a, e) => a + e.sets, 0);
     const status = !pd.started ? `Program starts ${S.profile.startDate}` : pd.finished ? 'Program complete 🎉' : `Day ${pd.dayNum} of ${S.profile.weeks * 7} · Week ${pd.week} · ${w.phase.name}`;
-    const left = Math.max(0, t.kcal - eaten.kcal);
+    const left = Math.max(0, t.kcal - eaten.kcal), dc = dayCfg(now);
+    const pack = packFor(now), packDone = pack.filter(x => x.done).length, mealsDone = plan.meals.filter(m => L.meals[m.slot.id]).length;
+    const nav = subnav('today', [['home', 'house', 'Overview'], ['pack', 'sparkles', 'Day pack', `${packDone}/${pack.length}`], ['meals', 'utensils-crossed', 'Meals', `${mealsDone}/${plan.meals.length}`], ['tonight', 'moon', 'Tonight']], todayMode);
 
-    return `
+    if (todayMode === 'pack') return nav + packCard(now, true);
+    if (todayMode === 'meals') return `${nav}
+    <div class="section-title row between"><span>Today's meals · ${DAYS[di]}</span>${dayBadge(di)}</div>
+    ${plan.meals.map(m => mealCard(m, L.meals[m.slot.id], true)).join('')}
+    <div class="section-title">Outside the plan</div>
+    <div class="card">
+      <div class="row between"><h3 style="margin:0">➕ Extra food eaten</h3><button class="btn small" data-act="addExtra">Add</button></div>
+      ${L.extras.length ? L.extras.map((x, i) => `<div class="extra"><span>${esc(x.name)}</span><span class="row"><span class="muted small">${r0(x.kcal)} kcal · ${r0(x.p)}g P</span><button class="x" data-delx="${i}" aria-label="remove">✕</button></span></div>`).join('') : '<p class="small muted" style="margin:8px 0 0">Ate something outside the plan (chai, samosa, mess food)? Log it so your totals stay honest.</p>'}
+    </div>`;
+    if (todayMode === 'tonight') return `${nav}
+    <div class="section-title">Plan for tomorrow · ${DAYS_FULL[ti]}</div>
+    <div class="card">
+      ${prep.length ? `<h3>🌙 Prep tonight</h3><ul style="margin:0 0 12px;padding-left:20px;line-height:1.7">${prep.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : '<h3>🌙 Prep tonight</h3><p class="muted small" style="margin-top:0">No soaking or defrosting needed for tomorrow.</p>'}
+    </div>
+    <div class="card">
+      <h3>🧺 ${S.profile.noFridge ? 'Buy fresh tomorrow' : 'Fresh items to have'}</h3>
+      ${S.profile.noFridge ? '<div class="small muted" style="margin:-4px 0 8px">Small packs, use the same day</div>' : ''}
+      ${perish.length ? perish.map(g => `<div class="kv"><span>${g.name}</span><b>${Engine.friendly(g.id, g.qty)}</b></div>`).join('') : '<p class="small muted" style="margin:0">Nothing perishable needed.</p>'}
+    </div>
+    <button class="btn ghost" data-go="shop" data-shopmode="tomorrow">🛒 Open the shopping list</button>`;
+
+    const tile = (mode, icon, title, sub, pct, go) => `<button class="tile" ${go ? `data-go="${go}"` : `data-today="${mode}"`}><span class="ti">${IC(icon)}</span><b>${title}</b><span class="small muted">${sub}</span>${pct == null ? '' : `<span class="tbar"><i style="width:${Math.round(Math.min(1, pct) * 100)}%"></i></span>`}</button>`;
+    return `${nav}
     <div class="card hero">
       <div class="row between"><div class="greet">${greet}, ${esc(S.profile.name)} 👋</div>${levelChip()}</div>
       <div class="muted small">${status}${S.profile.noFridge ? ' · 🧊 no-fridge mode' : ''}${S.profile.budget ? ' · 💰 budget mode' : ''}</div>
@@ -178,10 +222,10 @@ const App = (() => {
           ${macroBar('Fat', eaten.f, t.fat, 'var(--f)')}
         </div>
       </div>
-      ${next ? `<div class="callout" style="margin-top:14px">Next · <b>${next.slot.time}</b> — ${next.slot.icon} ${esc(next.name)} <span class="muted">· ${r0(left)} kcal to go</span></div>` : `<div class="callout" style="margin-top:14px">🎉 All planned meals done today. That's how you grow.</div>`}
+      ${next ? `<div class="callout" style="margin-top:16px">Next · <b>${next.slot.time}</b> — ${next.slot.icon} ${esc(next.name)} <span class="muted">· ${r0(left)} kcal to go</span></div>` : `<div class="callout" style="margin-top:16px">🎉 All planned meals done today. That's how you grow.</div>`}
     </div>
+    <button class="card slim day-strip" data-act="week"><span>☀️ ${dc.wake}</span><span>${dc.workout ? `💪 ${dc.workout}` : '🚶 Rest day'}</span><span>🌙 ${dc.sleep}</span><span class="small muted">${S.alarm.wake || S.alarm.workout ? '⏰ alarms on' : 'Edit'}</span></button>
     ${busyCard(now)}
-    ${packCard(now)}
     ${catchUp(now, eaten, plan, t)}
     ${sleepCard(now)}
 
@@ -190,30 +234,24 @@ const App = (() => {
       <div class="water">${Array.from({ length: glasses }, (_, i) => `<button aria-label="glass ${i + 1}" data-water="${i + 1}" class="${i < L.water ? 'on' : ''}"></button>`).join('')}</div>
     </div>
 
-    <div class="section-title row between"><span>Today's meals · ${DAYS[di]}</span>${dayBadge(di)}</div>
-    ${plan.meals.map(m => mealCard(m, L.meals[m.slot.id], true)).join('')}
-
-    <div class="card">
-      <div class="row between"><h3 style="margin:0">➕ Extra food eaten</h3><button class="btn small" data-act="addExtra">Add</button></div>
-      ${L.extras.length ? L.extras.map((x, i) => `<div class="extra"><span>${esc(x.name)}</span><span class="row"><span class="muted small">${r0(x.kcal)} kcal · ${r0(x.p)}g P</span><button class="x" data-delx="${i}" aria-label="remove">✕</button></span></div>`).join('') : '<p class="small muted" style="margin:8px 0 0">Ate something outside the plan (chai, samosa, mess food)? Log it so your totals stay honest.</p>'}
-    </div>
-
-    <div class="section-title">Today's training</div>
-    <div class="card" data-go="train">
-      <div class="row between">
-        <div><div style="font-weight:700">${w.rest ? '🚶' : '💪'} ${w.title}</div><div class="small muted">${w.focus}</div></div>
-        <span class="pill ${setsDone >= setsTotal ? 'green' : 'amber'}">${setsDone >= setsTotal ? 'Done ✓' : `${setsDone}/${setsTotal} sets`}</span>
-      </div>
-      <div class="bar" style="margin-top:12px"><i style="width:${Math.min(100, setsDone / setsTotal * 100)}%;background:var(--accent)"></i></div>
-      <div class="small muted" style="margin-top:8px">Alarm at ${S.reminders.workoutTime} · Tap to open →</div>
-    </div>
-
-    <div class="section-title">Tonight: plan for tomorrow (${DAYS[ti]})</div>
-    <div class="card">
-      ${prep.length ? `<h3>🌙 Prep</h3><ul style="margin:0 0 10px;padding-left:18px;line-height:1.7">${prep.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : '<p class="muted small" style="margin-top:0">No soaking or defrosting needed for tomorrow.</p>'}
-      <h3>🧺 ${S.profile.noFridge ? 'Buy fresh tomorrow (small packs, use the same day)' : 'Make sure you have (fresh items)'}</h3>
-      ${perish.length ? perish.map(g => `<div class="kv"><span>${g.name}</span><b>${Engine.friendly(g.id, g.qty)}</b></div>`).join('') : '<p class="small muted">Nothing perishable needed.</p>'}
+    <div class="tiles">
+      ${tile('pack', 'sparkles', 'Day pack', `${packDone} of ${pack.length} done`, packDone / pack.length)}
+      ${tile('meals', 'utensils-crossed', 'Meals', `${mealsDone} of ${plan.meals.length} eaten`, mealsDone / plan.meals.length)}
+      ${tile('', w.rest ? 'footprints' : 'dumbbell', w.rest ? 'Rest day' : 'Workout', w.rest ? 'Walk + yoga' : `${setsDone}/${setsTotal} sets · ${dayCfg(now).workout}`, w.rest ? null : setsDone / setsTotal, 'train')}
+      ${tile('tonight', 'moon', 'Tonight', prep.length ? `${prep.length} prep step${prep.length > 1 ? 's' : ''} for ${DAYS[ti]}` : `Ready for ${DAYS[ti]}`, null)}
     </div>`;
+  }
+
+  /* sub-navigation shared by every screen: [key, icon, label, count?] */
+  let todayMode = 'home', planMode = 'plan', statsMode = 'overview';
+  function subnav(attr, items, cur) {
+    return `<nav class="subnav" role="tablist">${items.map(([k, ic, l, n]) => `<button role="tab" data-sub="${attr}:${k}" class="${cur === k ? 'active' : ''}" aria-selected="${cur === k}">${IC(ic)}${l}${n != null ? `<span class="count">${n}</span>` : ''}</button>`).join('')}</nav>`;
+  }
+  const SUBDEF = { today: 'home', meals: 'plan', recipes: 'recipes', train: 'workout', shop: 'week', progress: 'overview' };
+  function getSub(t) { return { today: todayMode, meals: planMode, recipes: recMode, train: trainMode, shop: shopMode, progress: statsMode }[t]; }
+  function setSub(t, v) {
+    if (t === 'today') todayMode = v; else if (t === 'meals') planMode = v; else if (t === 'recipes') recMode = v;
+    else if (t === 'train') trainMode = v; else if (t === 'shop') shopMode = v; else if (t === 'progress') statsMode = v;
   }
 
   function macroBar(label, v, max, color) {
@@ -246,7 +284,9 @@ const App = (() => {
     const monday = Engine.addDays(today, -ti), date = Engine.addDays(monday, mealDay);
     const plan = planFor(date);
     const ds = Engine.fmtDate(date);
-    return `
+    const nav = subnav('meals', [['plan', 'calendar', 'Week plan'], ['supp', 'sparkles', 'Supplements']], planMode);
+    if (planMode === 'supp') return nav + suppCard();
+    return `${nav}
     <div class="chips">${DAYS.map((d, i) => `<button class="chip ${i === mealDay ? 'active' : ''} ${i === ti ? 'today' : ''}" data-day="${i}"><small>${d}</small><b>${Engine.addDays(monday, i).getDate()}</b>${S.profile.diet === 'hybrid' ? `<small>${DT[Engine.dietFor(S.profile, i)][0]}</small>` : ''}</button>`).join('')}</div>
     <div class="card">
       <div class="row between"><h3 style="margin:0">${DAYS_FULL[mealDay]} total</h3>${dayBadge(mealDay) || `<span class="pill green">Target ${t.kcal} kcal</span>`}</div>
@@ -255,12 +295,11 @@ const App = (() => {
         <div class="stat"><b style="color:var(--p)">${r0(plan.total.p)}g</b><span>protein / ${t.protein}</span></div>
         <div class="stat"><b style="color:var(--c)">${r0(plan.total.c)}g</b><span>carbs · ${r0(plan.total.f)}g fat</span></div>
       </div>
-      <p class="small muted" style="margin:10px 0 0">Tap a meal for exact quantities and steps. <b>⇄ Swap</b> any meal for one of ${Recipes.count()} recipes — portions re-balance automatically.</p>
-      ${S.swaps[ds] && Object.keys(S.swaps[ds]).length ? `<button class="btn small ghost" style="margin-top:10px" data-resetday="${ds}">Reset ${DAYS[mealDay]} to the original plan</button>` : ''}
+      <p class="small muted" style="margin:12px 0 0">Tap a meal for exact quantities and steps. <b>⇄ Swap</b> any meal for one of ${Recipes.count()} recipes — portions re-balance automatically.</p>
+      ${S.swaps[ds] && Object.keys(S.swaps[ds]).length ? `<button class="btn small ghost" style="margin-top:12px" data-resetday="${ds}">Reset ${DAYS[mealDay]} to the original plan</button>` : ''}
     </div>
     ${plan.meals.map(m => mealCard(m, false, false, ds)).join('')}
-    <div class="callout amber small" style="margin-top:12px" data-go="shop" data-shopmode="batch">💡 <b>Batch-cook:</b> ${S.profile.noFridge ? 'no fridge? Make jar snacks (chikki, ladoo, roasted peanuts) and cook meals fresh.' : 'cook dal/rajma/chana for 2 days and refrigerate. Boil 6 eggs at once.'} Open Shop → 🍲 Batch for the exact plan →</div>
-    ${suppCard()}`;
+    <div class="callout amber small" style="margin-top:12px" data-go="shop" data-shopmode="batch">💡 <b>Batch-cook:</b> ${S.profile.noFridge ? 'no fridge? Make jar snacks (chikki, ladoo, roasted peanuts) and cook meals fresh.' : 'cook dal/rajma/chana for 2 days and refrigerate. Boil 6 eggs at once.'} Open Shop → 🍲 Batch for the exact plan →</div>`;
   }
 
   function swapSheet(slotId, dateStr) {
@@ -313,16 +352,21 @@ const App = (() => {
   }
 
   function viewRecipes() {
-    const seg = `<div class="seg">${[['recipes', `🍲 Recipes`], ['smart', '🚫 Eat smart']].map(([k, l]) => `<button data-recmode="${k}" class="${recMode === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+    const favN = Object.keys(S.favs).length;
+    const seg = subnav('recipes', [['recipes', 'book-open', 'Recipes'], ['favs', 'heart', 'Saved', favN], ['smart', 'shield-check', 'Eat smart']], recMode);
     if (recMode === 'smart') return seg + viewSmart();
+    if (recMode === 'favs') {
+      const fl = Recipes.all().filter(r => S.favs[r.id]);
+      return seg + (fl.length ? `<div class="section-title">${fl.length} saved recipe${fl.length > 1 ? 's' : ''}</div>${fl.map(recipeCard).join('')}` : `<div class="card" style="text-align:center;padding:32px 16px"><div style="font-size:32px">🤍</div><h3 style="justify-content:center;margin:8px 0 4px">No saved recipes yet</h3><p class="small muted" style="margin:0">Open any recipe and tap the heart to keep it here.</p></div>`);
+    }
     const list = filteredRecipes();
     return `${seg}
-    <div class="search"><input id="rQ" placeholder="Search ${Recipes.count()} recipes or ingredients…" value="${esc(RF.q)}"></div>
+    <div class="search">${IC('search')}<input id="rQ" placeholder="Search ${Recipes.count()} recipes or ingredients…" value="${esc(RF.q)}"></div>
     <div class="fchips">${TYPES.map(([k, l]) => `<button class="fchip ${RF.ty === k ? 'active' : ''}" data-rty="${k}">${l}</button>`).join('')}</div>
     <div class="fchips">${TAGS.map(t => `<button class="fchip ${RF.tags.has(t) ? 'active' : ''}" data-rtag="${t}">${t === 'Room-friendly' ? '🏠 Room (no kitchen)' : t === 'No-fridge' ? '🧊 No fridge' : t}</button>`).join('')}</div>
-    <div class="row between" style="margin:4px 2px 10px">
+    <div class="row between" style="margin:4px 4px 12px">
       <span class="small muted"><b style="color:var(--text)">${list.length}</b> recipes · ${{ nonveg: 'all diets', hybrid: 'hybrid (all)', egg: 'veg + egg', veg: 'vegetarian' }[S.profile.diet]}</span>
-      <select id="rSort" style="width:auto;padding:8px 10px;font-size:12.5px">
+      <select id="rSort" style="width:auto;padding:8px 12px;font-size:12.5px">
         ${[['protein', 'Most protein'], ['ratio', 'Protein per ₹'], ['kcal', 'Most calories'], ['cost', 'Cheapest'], ['time', 'Fastest']].map(([k, l]) => `<option value="${k}" ${RF.sort === k ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
     </div>
@@ -346,7 +390,7 @@ const App = (() => {
       <div class="row between"><div style="font-size:40px">${r.e}</div><div class="row"><button class="icon-btn" data-fav>${S.favs[id] ? '❤️' : '🤍'}</button><button class="icon-btn" data-close>✕</button></div></div>
       <h2 style="margin:8px 0 4px;letter-spacing:-.5px">${esc(r.name)}</h2>
       <div class="tagrow">${r.tags.map(t => `<span class="tag ${t === 'High protein' ? 'hp' : ''}">${t}</span>`).join('')}</div>
-      <div class="grid3" style="margin-top:14px">
+      <div class="grid3" style="margin-top:16px">
         <div class="stat"><b>${r0(r.mac.kcal)}</b><span>kcal</span></div>
         <div class="stat"><b style="color:var(--p)">${r0(r.mac.p)}g</b><span>protein</span></div>
         <div class="stat"><b>₹${r.cost}</b><span>${r.time} min</span></div>
@@ -379,7 +423,7 @@ const App = (() => {
     return `
     <div class="card hero"><div style="font-size:20px;font-weight:800">What NOT to eat regularly</div>
       <p class="small" style="color:var(--text2);margin-bottom:0">You need calories to gain — but the <i>source</i> decides whether you add muscle or just fat. Occasional treats are fine (1–2 times a week). These are the habits to avoid <b>daily</b>.</p></div>
-    ${AVOID.map(a => `<div class="card avoid"><div style="font-weight:700">${a.e} ${a.t}</div><div class="small" style="color:var(--text2);margin-top:6px;line-height:1.5">${a.why}</div><div class="sw">✅ <b>Instead:</b> ${a.swap}</div></div>`).join('')}
+    ${AVOID.map(a => `<div class="card avoid"><div style="font-weight:700">${a.e} ${a.t}</div><div class="small" style="color:var(--text2);margin-top:8px;line-height:1.5">${a.why}</div><div class="sw">✅ <b>Instead:</b> ${a.swap}</div></div>`).join('')}
     <div class="section-title">Eat more of these</div>
     <div class="card">${EAT_MORE.map(e => `<div class="kv" style="justify-content:flex-start">${e}</div>`).join('')}</div>
     <div class="card small muted">🏠 <b>No kitchen in your room?</b> Turn on the <b>🏠 Room</b> filter in Recipes — ${Recipes.all().filter(r => r.tags.includes('Room-friendly') && Recipes.allowed(r, S.profile.diet)).length} recipes need only an electric kettle or no cooking at all.</div>`;
@@ -405,10 +449,23 @@ const App = (() => {
   function secs(reps) { const m = /^(\d+)s/.exec(reps); if (m) return +m[1]; const n = /^(\d+) min$/.exec(reps); return n ? +n[1] * 60 : 0; }
   let trainMode = 'workout';
   function viewTrain() {
-    const seg = `<div class="seg">${[['workout', '💪 Workout'], ['yoga', '🕉️ Yoga'], ['mind', '🧘 Mind']].map(([k, l]) => `<button data-tmode="${k}" class="${trainMode === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+    const seg = subnav('train', [['workout', 'dumbbell', 'Workout'], ['program', 'calendar', 'Program'], ['yoga', 'sparkles', 'Yoga'], ['mind', 'brain', 'Mind']], trainMode);
     if (trainMode === 'mind') return seg + viewMind();
     if (trainMode === 'yoga') return seg + viewYoga();
+    if (trainMode === 'program') return seg + viewProgram();
     return seg + viewWorkout();
+  }
+  function viewProgram() {
+    const w = wk(new Date()), ti = Engine.weekdayIdx(new Date());
+    return `
+    <div class="section-title row between"><span>Your week</span><button class="linkbtn" style="padding:0" data-act="week">Edit</button></div>
+    <div class="card">${DAYS.map((d, i) => { const c = dayCfg(i); return `<div class="kv"><span>${i === ti ? '👉 ' : ''}<b>${d}</b> <span class="muted small">${c.custom ? '· custom' : ''}</span></span><span class="small">☀️ ${c.wake} · ${c.workout ? `💪 ${c.workout}` : '🚶 rest'} · 🌙 ${c.sleep}</span></div>`; }).join('')}</div>
+    <div class="section-title">Weekly split</div>
+    <div class="card">${WORKOUT_WEEK.map((d, i) => `<div class="kv"><span>${i === ti ? '👉 ' : ''}<b>${DAYS[i]}</b> · ${d.title}</span><span class="muted small">${d.focus}</span></div>`).join('')}</div>
+    <div class="section-title">8-week progression</div>
+    <div class="card">${PHASES.map((p, i) => `<div class="kv" style="display:block"><b>${i === w.phaseIdx ? '👉 ' : ''}${p.name}</b> <span class="muted small">(weeks ${p.weeks[0]}–${p.weeks[1]})</span><div class="small muted" style="margin-top:4px">${p.note}</div></div>`).join('')}</div>
+    <div class="section-title">Equipment</div>
+    <div class="card small muted">🎒 <b>Equipment:</b> backpack filled with books / water bottles (5–10 kg), a sturdy chair, a towel, a door, a solid table. A ₹300–500 resistance band is a good optional upgrade.</div>`;
   }
   function viewWorkout() {
     const now = new Date(), w = wk(now), L = log();
@@ -417,7 +474,7 @@ const App = (() => {
     return `
     <div class="card hero">
       <div class="pill green">${w.phase.name} phase · Week ${pd.started ? pd.week : 1}</div>
-      <div style="font-size:24px;font-weight:800;margin-top:10px;letter-spacing:-.5px">${w.title}</div>
+      <div style="font-size:24px;font-weight:800;margin-top:12px;letter-spacing:-.5px">${w.title}</div>
       <div class="muted">${w.focus}</div>
       <p class="small" style="color:var(--text2);margin-bottom:0">${w.phase.note}</p>
     </div>
@@ -437,13 +494,8 @@ const App = (() => {
         <div class="sets">${Array.from({ length: e.sets }, (_, i) => `<button class="${i < done ? 'on' : ''}" data-set="${e.key}" data-n="${i + 1}" data-rest="${w.rest ? 0 : rest}">${i < done ? '✓' : 'Set ' + (i + 1)}</button>`).join('')}</div>
       </div>`;
     }).join('')}
-    ${w.rest ? '' : `<div class="card"><h3>🚶 Daily movement (also on training days)</h3><div class="small" style="color:var(--text2);line-height:1.6">Easy <b>10–15 min walk after lunch or dinner</b> (≈1,000–1,500 steps) — helps digest the big meals and recovery. Total target: <b>6,000–8,000 steps/day</b>. Skip extra cardio — you need the calories for muscle.</div><button class="exbtn" style="margin-top:10px" data-hold="600" data-label="10-min walk">▶ Start 10-min walk timer</button></div>`}
-    ${w.rest ? '' : `<div class="card" data-tmode="yoga"><div class="row between"><div><div style="font-weight:700">🤸 Akhada finisher (optional)</div><div class="small muted">Hindu push-ups (dand) + Hindu squats (baithak) — 4 min</div></div><span class="pill">Yoga tab →</span></div></div>`}
-    <div class="section-title">Weekly split</div>
-    <div class="card">${WORKOUT_WEEK.map((d, i) => `<div class="kv"><span>${i === ti ? '👉 ' : ''}<b>${DAYS[i]}</b> · ${d.title}</span><span class="muted small">${d.focus}</span></div>`).join('')}</div>
-    <div class="section-title">8-week progression</div>
-    <div class="card">${PHASES.map((p, i) => `<div class="kv" style="display:block"><b>${i === w.phaseIdx ? '👉 ' : ''}${p.name}</b> <span class="muted small">(weeks ${p.weeks[0]}–${p.weeks[1]})</span><div class="small muted" style="margin-top:4px">${p.note}</div></div>`).join('')}</div>
-    <div class="card small muted">🎒 <b>Equipment:</b> backpack filled with books / water bottles (5–10 kg), a sturdy chair, a towel, a door, a solid table. A ₹300–500 resistance band is a good optional upgrade.</div>`;
+    ${w.rest ? '' : `<div class="card"><h3>🚶 Daily movement (also on training days)</h3><div class="small" style="color:var(--text2);line-height:1.6">Easy <b>10–15 min walk after lunch or dinner</b> (≈1,000–1,500 steps) — helps digest the big meals and recovery. Total target: <b>6,000–8,000 steps/day</b>. Skip extra cardio — you need the calories for muscle.</div><button class="exbtn" style="margin-top:12px" data-hold="600" data-label="10-min walk">▶ Start 10-min walk timer</button></div>`}
+    ${w.rest ? '' : `<div class="card" data-tmode="yoga"><div class="row between"><div><div style="font-weight:700">🤸 Akhada finisher (optional)</div><div class="small muted">Hindu push-ups (dand) + Hindu squats (baithak) — 4 min</div></div><span class="pill">Yoga →</span></div></div>`}`;
   }
 
   /* ================= SHOP ================= */
@@ -457,7 +509,7 @@ const App = (() => {
     return { days, key: 'w' + Engine.fmtDate(mon), label: 'Next week (Mon–Sun)' };
   }
   function viewShop() {
-    const segH = `<div class="seg">${[['tomorrow', S.profile.noFridge ? 'Daily fresh' : 'Tomorrow'], ['week', 'This week'], ['next', 'Next week'], ['batch', '🍲 Batch']].map(([k, l]) => `<button data-shop="${k}" class="${shopMode === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+    const segH = subnav('shop', [['tomorrow', 'sunrise', S.profile.noFridge ? 'Daily fresh' : 'Tomorrow'], ['week', 'shopping-cart', 'This week'], ['next', 'calendar', 'Next week'], ['batch', 'cooking-pot', 'Batch cook']], shopMode);
     if (shopMode === 'batch') return segH + viewBatch();
     const t = targetsNow(), { days, key, label } = shopDays();
     const list = Engine.groceries(days, S.profile, t).filter(g => shopMode !== 'tomorrow' || g.perishable), got = S.shop[key] || {};
@@ -470,10 +522,10 @@ const App = (() => {
     ${segH}
     <div class="card hero">
       <div class="muted small">${label}</div>
-      <div class="row between" style="margin-top:6px"><div class="big">≈ ₹${cost}</div><span class="pill ${left ? 'amber' : 'green'}">${left ? `₹${left} left to buy` : 'All bought ✓'}</span></div>
-      <div class="small muted" style="margin-top:6px">${shopMode === 'tomorrow' ? 'Fresh items only (dry stock comes from the weekly list) · ' : ''}${list.length} items · estimated local prices · reminder ${DAYS_FULL[S.reminders.shopDay]} 10:00</div>
+      <div class="row between" style="margin-top:8px"><div class="big">≈ ₹${cost}</div><span class="pill ${left ? 'amber' : 'green'}">${left ? `₹${left} left to buy` : 'All bought ✓'}</span></div>
+      <div class="small muted" style="margin-top:8px">${shopMode === 'tomorrow' ? 'Fresh items only (dry stock comes from the weekly list) · ' : ''}${list.length} items · estimated local prices · reminder ${DAYS_FULL[S.reminders.shopDay]} 10:00</div>
       <div class="row" style="margin-top:12px"><button class="btn small ghost" data-act="shareList">📋 Copy list</button><button class="btn small ghost" data-act="clearShop">Uncheck all</button></div>
-      ${weekly ? `<div class="row" style="margin-top:10px;gap:8px"><span class="small muted" style="white-space:nowrap">💰 Weekly budget ₹</span><input id="bud" type="number" inputmode="numeric" placeholder="e.g. 1200" value="${S.budget || ''}" style="padding:8px 10px"><button class="btn small ghost" data-act="setBudget" style="width:auto">Set</button></div>` : ''}
+      ${weekly ? `<div class="row" style="margin-top:12px;gap:8px"><span class="small muted" style="white-space:nowrap">💰 Weekly budget ₹</span><input id="bud" type="number" inputmode="numeric" placeholder="e.g. 1200" value="${S.budget || ''}" style="padding:8px 12px"><button class="btn small ghost" data-act="setBudget" style="width:auto">Set</button></div>` : ''}
     </div>
     ${over ? `<div class="callout amber small">💸 This list (₹${cost}) is over your budget (₹${r0(S.budget * (shopMode === 'week' ? days.length / 7 : 1))}).${S.profile.budget ? ' Budget mode is already on — mark items you have at home with 🏠, or skip almonds/whey.' : ` <b>Budget mode</b> swaps most chicken for eggs + soya (same protein) and saves ≈ ₹${saving}. <button class="btn small" data-act="budgetOn" style="margin-top:8px">Turn on budget mode</button>`}</div>` : ''}
     ${S.profile.budget ? '<div class="callout small">💰 Budget mode on: eggs + soya replace chicken except Sunday. <button class="linkbtn" data-act="budgetOff">Turn off</button></div>' : ''}
@@ -507,39 +559,41 @@ const App = (() => {
     const sugg = suggestion();
     const m0 = S.measures[0], m1 = S.measures[S.measures.length - 1];
     const diff = (k) => m0 && m1 && m0 !== m1 && m0[k] && m1[k] ? ` <span class="small" style="color:var(--accent)">${m1[k] - m0[k] >= 0 ? '+' : ''}${(m1[k] - m0[k]).toFixed(1)}</span>` : '';
-    return `
+    const nav = subnav('progress', [['overview', 'layout-grid', 'Overview'], ['weight', 'scale', 'Body'], ['photos', 'camera', 'Photos', photosLoad().length || null], ['report', 'trophy', 'Report'], ['analysis', 'file-text', 'Analysis']], statsMode);
+    if (statsMode === 'report') return `${nav}<div class="section-title">Weekly report card</div>${reportCard()}<button class="card trophy-cta" data-act="trophies"><span>🏆</span><div style="flex:1;text-align:left"><b>Level ${levelInfo().n + 1} · ${levelInfo().name}</b><div class="small muted">${Object.keys(S.badges || {}).length}/${BADGES.length} badges · tap for trophies</div></div>${IC('chevron-right')}</button>`;
+    if (statsMode === 'photos') return nav + photoCard();
+    if (statsMode === 'analysis') return `${nav}<div class="section-title">Your nutrition analysis</div>${analysis(t)}`;
+    if (statsMode === 'weight') return `${nav}
+    <div class="card"><h3>Weight trend <small>· dashed = target line</small></h3>${chart()}
+      <div class="row" style="margin-top:12px"><input id="wIn" type="number" step="0.1" inputmode="decimal" placeholder="Today's weight (kg)"><button class="btn small" data-act="logWeight">Log</button></div>
+      <div class="small muted" style="margin-top:8px">Weigh weekly — Monday morning, after the toilet, before food. Daily numbers swing ±1 kg from water; trust the trend.</div>
+      ${S.weights.length > 1 ? `<details style="margin-top:8px"><summary class="small muted">History (${S.weights.length})</summary>${S.weights.slice().reverse().map((w, i) => `<div class="extra"><span>${w.date}</span><span class="row"><b>${w.kg} kg</b><button class="x" data-delw="${w.date}">✕</button></span></div>`).join('')}</details>` : ''}
+    </div>
+    <div class="card"><h3>📏 Body measurements <small>· every 2 weeks</small></h3>
+      ${m1 ? `<div class="grid3"><div class="stat"><b>${m1.arm || '–'}${diff('arm')}</b><span>arm cm</span></div><div class="stat"><b>${m1.chest || '–'}${diff('chest')}</b><span>chest cm</span></div><div class="stat"><b>${m1.waist || '–'}${diff('waist')}</b><span>waist cm</span></div></div>` : '<p class="small muted" style="margin-top:0">Measure flexed upper arm, chest (at nipples) and waist (at navel). Arms & chest should go up; waist should stay nearly the same — that means muscle, not fat.</p>'}
+      <div class="grid3" style="margin-top:12px"><input id="mArm" type="number" step="0.1" inputmode="decimal" placeholder="Arm"><input id="mChest" type="number" step="0.1" inputmode="decimal" placeholder="Chest"><input id="mWaist" type="number" step="0.1" inputmode="decimal" placeholder="Waist"></div>
+      <button class="btn small" style="margin-top:12px" data-act="logMeasure">Save measurements</button>
+    </div>`;
+    return `${nav}
     <div class="card hero">
       <div class="row between"><div><div class="muted small">Current weight</div><div class="big">${cw.toFixed(1)} kg</div></div>
       <div style="text-align:right"><div class="muted small">Goal by ${end.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</div><div class="big" style="color:var(--accent)">${p.goalWeight} kg</div></div></div>
-      <div class="bar" style="height:10px;margin-top:12px"><i style="width:${prog * 100}%;background:linear-gradient(90deg,var(--ring1),var(--ring2))"></i></div>
-      <div class="row between small muted" style="margin-top:6px"><span>${gained >= 0 ? '+' : ''}${gained.toFixed(1)} kg gained · ${r0(prog * 100)}%</span><span>${daysLeft} days left</span></div>
+      <div class="bar" style="height:12px;margin-top:12px"><i style="width:${prog * 100}%;background:linear-gradient(90deg,var(--ring1),var(--ring2))"></i></div>
+      <div class="row between small muted" style="margin-top:8px"><span>${gained >= 0 ? '+' : ''}${gained.toFixed(1)} kg gained · ${r0(prog * 100)}%</span><span>${daysLeft} days left</span></div>
       <div class="small" style="margin-top:8px">On-track weight for today: <b>${expected.toFixed(1)} kg</b> ${cw >= expected - 0.3 ? '✅' : '⚠️ eat a bit more'}</div>
     </div>
-
-    <button class="card trophy-cta" data-act="trophies"><span style="font-size:28px">🏆</span><div style="flex:1;text-align:left"><b>Level ${levelInfo().n + 1} · ${levelInfo().name}</b><div class="small muted">${Object.keys(S.badges || {}).length}/${BADGES.length} badges · tap for trophies</div></div><span>›</span></button>
-    <div class="section-title">Weekly report card</div>${reportCard()}
-    <div class="card"><h3>Weight trend <small>· dashed = target line</small></h3>${chart()}
-      <div class="row" style="margin-top:12px"><input id="wIn" type="number" step="0.1" inputmode="decimal" placeholder="Today's weight (kg)"><button class="btn small" data-act="logWeight">Log</button></div>
-      <div class="small muted" style="margin-top:6px">Weigh weekly — Monday morning, after the toilet, before food. Daily numbers swing ±1 kg from water; trust the trend.</div>
-      ${S.weights.length > 1 ? `<details style="margin-top:8px"><summary class="small muted">History (${S.weights.length})</summary>${S.weights.slice().reverse().map((w, i) => `<div class="extra"><span>${w.date}</span><span class="row"><b>${w.kg} kg</b><button class="x" data-delw="${w.date}">✕</button></span></div>`).join('')}</details>` : ''}
-    </div>
-    ${sugg ? `<div class="card"><h3>🧠 Smart check</h3><p class="small" style="color:var(--text2)">${sugg.msg}</p>${sugg.delta ? `<button class="btn small" data-act="applyAdj" data-d="${sugg.delta}">Apply ${sugg.delta > 0 ? '+' : ''}${sugg.delta} kcal/day</button>` : ''}</div>` : ''}
 
     <div class="grid3">
       <div class="stat"><b>${mealsAll ? r0(mealsDone / mealsAll * 100) : 0}%</b><span>meals eaten</span></div>
       <div class="stat"><b>${wDone}/${wAll}</b><span>workouts</span></div>
-      <div class="stat"><b>${streak}🔥</b><span>day streak</span></div>
+      <div class="stat"><b>${streak} 🔥</b><span>day streak</span></div>
     </div>
-
-    ${photoCard()}
-    <div class="card" style="margin-top:12px"><h3>📏 Body measurements <small>· every 2 weeks</small></h3>
-      ${m1 ? `<div class="grid3"><div class="stat"><b>${m1.arm || '–'}${diff('arm')}</b><span>arm cm</span></div><div class="stat"><b>${m1.chest || '–'}${diff('chest')}</b><span>chest cm</span></div><div class="stat"><b>${m1.waist || '–'}${diff('waist')}</b><span>waist cm</span></div></div>` : '<p class="small muted">Measure flexed upper arm, chest (at nipples) and waist (at navel). Arms & chest should go up; waist should stay nearly the same — that means muscle, not fat.</p>'}
-      <div class="grid3" style="margin-top:10px"><input id="mArm" type="number" step="0.1" inputmode="decimal" placeholder="Arm"><input id="mChest" type="number" step="0.1" inputmode="decimal" placeholder="Chest"><input id="mWaist" type="number" step="0.1" inputmode="decimal" placeholder="Waist"></div>
-      <button class="btn small" style="margin-top:8px" data-act="logMeasure">Save measurements</button>
-    </div>
-
-    <div class="section-title">Your nutrition analysis</div>
-    ${analysis(t)}`;
+    <button class="card trophy-cta" data-act="trophies"><span>🏆</span><div style="flex:1;text-align:left"><b>Level ${levelInfo().n + 1} · ${levelInfo().name}</b><div class="small muted">${Object.keys(S.badges || {}).length}/${BADGES.length} badges · tap for trophies</div></div>${IC('chevron-right')}</button>
+    ${sugg ? `<div class="card"><h3>🧠 Smart check</h3><p class="small" style="color:var(--text2);margin-top:0">${sugg.msg}</p>${sugg.delta ? `<button class="btn small" data-act="applyAdj" data-d="${sugg.delta}">Apply ${sugg.delta > 0 ? '+' : ''}${sugg.delta} kcal/day</button>` : ''}</div>` : ''}
+    <div class="tiles">
+      <button class="tile" data-sub="progress:weight"><span class="ti">${IC('scale')}</span><b>Log weight</b><span class="small muted">${S.weights.length} weigh-in${S.weights.length === 1 ? '' : 's'}</span></button>
+      <button class="tile" data-sub="progress:photos"><span class="ti">${IC('camera')}</span><b>Progress photos</b><span class="small muted">${photosLoad().length} saved</span></button>
+    </div>`;
   }
 
   function suggestion() {
@@ -665,7 +719,7 @@ const App = (() => {
   }
   function openLink(url) {
     const B = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Browser;
-    if (B && Capacitor.isNativePlatform()) B.open({ url, toolbarColor: '#0d0e10' }); else window.open(url, '_blank');
+    if (B && Capacitor.isNativePlatform()) B.open({ url, toolbarColor: document.documentElement.dataset.theme === 'light' ? '#ffffff' : '#0a0b0d' }); else window.open(url, '_blank');
   }
 
   function extraSheet() {
@@ -678,8 +732,8 @@ const App = (() => {
     sh.querySelector('[data-close]').onclick = closeSheet;
     sh.querySelector('[data-scan]').onclick = async () => {
       const code = await scanBarcode(); if (!code) return;
-      box.innerHTML = '<p class="small muted" style="margin:14px 2px">⏳ Looking up barcode ' + code + '…</p>';
-      try { const x = await byBarcode(code); if (x) { picked = x; mult = 1; draw(); } else { box.innerHTML = '<p class="small muted" style="margin:14px 2px">Barcode ' + code + ' is not in Open Food Facts yet. Type the name or use Google below.</p>'; inp.value = ''; setTimeout(draw, 1800); } }
+      box.innerHTML = '<p class="small muted" style="margin:16px 4px">⏳ Looking up barcode ' + code + '…</p>';
+      try { const x = await byBarcode(code); if (x) { picked = x; mult = 1; draw(); } else { box.innerHTML = '<p class="small muted" style="margin:16px 4px">Barcode ' + code + ' is not in Open Food Facts yet. Type the name or use Google below.</p>'; inp.value = ''; setTimeout(draw, 1800); } }
       catch (e) { toast('No internet — try again or type the food'); draw(); }
     };
     const add = x => { log().extras.push({ name: x.name, kcal: x.kcal, p: x.p, c: x.c || 0, f: x.f || 0 }); save(); closeSheet(); render(); toast(`Logged ${r0(x.kcal)} kcal ✓`); };
@@ -692,8 +746,8 @@ const App = (() => {
           <label class="f">How much did you eat?</label>
           <div class="fchips">${[0.5, 1, 1.5, 2, 3].map(m => `<button class="fchip ${mult === m ? 'active' : ''}" data-mult="${m}">${m === 0.5 ? '½' : m}×</button>`).join('')}</div>
           ${x.per100 ? `<label class="f">…or grams</label><input id="fg" type="number" inputmode="numeric" placeholder="grams eaten">` : ''}
-          <div class="grid3" style="margin-top:10px"><div class="stat"><b>${r0(x.kcal * mult)}</b><span>kcal</span></div><div class="stat"><b style="color:var(--p)">${r0(x.p * mult)}g</b><span>protein</span></div><div class="stat"><b>${r0((x.c || 0) * mult)}g</b><span>carbs</span></div></div>
-          <div style="height:10px"></div><button class="btn" data-addp>Add to today</button><div style="height:6px"></div><button class="btn ghost" data-back>← Back to results</button></div>`;
+          <div class="grid3" style="margin-top:12px"><div class="stat"><b>${r0(x.kcal * mult)}</b><span>kcal</span></div><div class="stat"><b style="color:var(--p)">${r0(x.p * mult)}g</b><span>protein</span></div><div class="stat"><b>${r0((x.c || 0) * mult)}g</b><span>carbs</span></div></div>
+          <div style="height:12px"></div><button class="btn" data-addp>Add to today</button><div style="height:8px"></div><button class="btn ghost" data-back>← Back to results</button></div>`;
         box.querySelectorAll('[data-mult]').forEach(b => b.onclick = () => { mult = +b.dataset.mult; draw(); });
         const g = box.querySelector('#fg'); if (g) g.oninput = () => { const gr = +g.value; if (gr > 0) { const k = gr / 100; picked = { ...x, kcal: x.per100.kcal * k, p: +(x.per100.p * k).toFixed(1), c: x.per100.c * k, f: x.per100.f * k, serving: `${gr} g` }; mult = 1; } };
         box.querySelector('[data-addp]').onclick = () => add({ name: `${x.name}${mult !== 1 ? ` ×${mult}` : ''}`, kcal: picked.kcal * mult, p: picked.p * mult, c: (picked.c || 0) * mult, f: (picked.f || 0) * mult });
@@ -703,7 +757,7 @@ const App = (() => {
       results = searchLocal(q);
       box.innerHTML = !q ? `<div class="section-title">Quick add</div><div class="grid2">${PRESETS.map((x, i) => `<button class="alt" data-pre="${i}"><b>${x[0]}</b><div class="small muted">${x[1]} kcal · ${x[2]}g P</div></button>`).join('')}</div>
           <p class="small muted" style="margin-top:12px">Type any food — ${FOOD_DB.length} Indian/mess/street foods are built in and work offline.</p>`
-        : `${results.length ? `<div class="section-title">Found ${results.length}</div>${results.map((x, i) => row(x, i, 'l')).join('')}` : `<p class="small muted" style="margin:14px 2px">Not in the built-in list.</p>`}
+        : `${results.length ? `<div class="section-title">Found ${results.length}</div>${results.map((x, i) => row(x, i, 'l')).join('')}` : `<p class="small muted" style="margin:16px 4px">Not in the built-in list.</p>`}
           <div class="section-title">Can't find it?</div>
           <button class="btn ghost" data-online>🌐 Search packaged foods online</button>
           <div id="fonl">${online ? (online.length ? online.map((x, i) => row(x, i, 'o')).join('') : '<p class="small muted">No online results.</p>') : ''}</div>
@@ -775,7 +829,7 @@ const App = (() => {
     if (S.voice === undefined) S.voice = true;
     const sh = openSheet(`
       <div class="row between"><div style="font-size:34px">${m.e}</div><button class="icon-btn" data-close>✕</button></div>
-      <h2 style="margin:6px 0 2px;letter-spacing:-.5px">${m.name}</h2>
+      <h2 style="margin:8px 0 4px;letter-spacing:-.5px">${m.name}</h2>
       <div class="small muted">${m.when}</div>
       <p class="small" style="color:var(--text2);line-height:1.5">${m.why}</p>
       <div id="mstage"></div>`);
@@ -799,9 +853,9 @@ const App = (() => {
       ms = { started: Date.now(), paused: 0, end: Date.now() + mins * 60000, phase: -1, step: -1 };
       stage.innerHTML = `
         <div class="breath"><div class="bcircle" id="bc"></div><div class="blabel"><b id="bl">Get ready…</b><span id="bs"></span></div></div>
-        <div class="row between small muted" style="margin:8px 2px"><span id="mt">${mins}:00 left</span><span id="mstep"></span></div>
+        <div class="row between small muted" style="margin:8px 4px"><span id="mt">${mins}:00 left</span><span id="mstep"></span></div>
         <div class="bar"><i id="mp" style="width:0%;background:var(--accent)"></i></div>
-        <div class="grid2" style="margin-top:14px"><button class="btn ghost" data-pause>⏸ Pause</button><button class="btn" data-end>Finish</button></div>`;
+        <div class="grid2" style="margin-top:16px"><button class="btn ghost" data-pause>⏸ Pause</button><button class="btn" data-end>Finish</button></div>`;
       const bc = stage.querySelector('#bc'), bl = stage.querySelector('#bl'), bs = stage.querySelector('#bs');
       stage.querySelector('[data-end]').onclick = () => { stopMind(true); closeSheet(); render(); };
       const pb = stage.querySelector('[data-pause]');
@@ -837,7 +891,7 @@ const App = (() => {
         stage.querySelector('#mt').textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')} left`;
         stage.querySelector('#mp').style.width = `${done * 100}%`;
         if (!m.b) { const i = Math.min(m.s.length - 1, Math.floor((Date.now() - ms.started - ms.paused) / stepEvery)); if (i !== ms.step) showStep(i); }
-        if (!left) { speak('Session complete. Well done.'); vib([200, 100, 200]); stopMind(true); stage.innerHTML = `<div class="callout" style="margin-top:14px;text-align:center;font-size:15px">✅ Session complete — ${mins} min logged.<br><span class="small muted">Take a moment before getting up.</span></div><div style="height:10px"></div><button class="btn" data-done>Done</button>`; stage.querySelector('[data-done]').onclick = () => { closeSheet(); render(); }; }
+        if (!left) { speak('Session complete. Well done.'); vib([200, 100, 200]); stopMind(true); stage.innerHTML = `<div class="callout" style="margin-top:16px;text-align:center;font-size:15px">✅ Session complete — ${mins} min logged.<br><span class="small muted">Take a moment before getting up.</span></div><div style="height:12px"></div><button class="btn" data-done>Done</button>`; stage.querySelector('[data-done]').onclick = () => { closeSheet(); render(); }; }
       }, 500);
     };
     setup();
@@ -846,7 +900,27 @@ const App = (() => {
   /* ================= PLUS: day pack, yoga, walks, levels, badges, sleep, photos, pantry, backup ================= */
   const hm = s => { const [h, m] = String(s || '0:0').split(':').map(Number); return h * 60 + (m || 0); };
   const tstr = m => { m = ((m % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
-  const slotTime = id => SLOTS.find(s => s.id === id).time;
+  /* ---------- smart weekly schedule: every weekday gets its own wake / workout / sleep, meals follow ---------- */
+  const clampM = (m, lo, hi) => Math.max(lo, Math.min(hi, m));
+  // The defaults the app picks by itself: college days use your base times; weekends let you sleep in an hour;
+  // Saturday training moves to 17:00 at the latest (free afternoon); rest days have no workout.
+  function smartDay(di) {
+    const r = S.reminders, train = !WORKOUT_WEEK[di].rest, weekend = di >= 5;
+    const base = hm(r.workoutTime);
+    return { wake: tstr(hm(r.wake) + (weekend ? 60 : 0)), sleep: r.sleep, workout: train ? tstr(di === 5 ? Math.min(base, 17 * 60) : base) : null };
+  }
+  function dayCfg(date) {
+    const di = typeof date === 'number' ? date : Engine.weekdayIdx(date);
+    const o = (S.week || [])[di] || {}, sm = smartDay(di), train = !WORKOUT_WEEK[di].rest;
+    const w = hm(o.wake || sm.wake); let sl = hm(o.sleep || sm.sleep); if (sl <= w) sl += 1440;
+    const b = w + 60, m = b + 180, l = Math.max(13 * 60 + 30, m + 150);
+    const W = clampM(hm(train ? (o.workout || sm.workout) : '18:00'), l + 150, sl - 180);
+    const pre = W - 60, shake = W + 60, dinner = clampM(sl - 120, shake + 90, sl - 60);
+    return { di, train, wake: tstr(w), sleep: tstr(sl), workout: train ? tstr(W) : null, mind: tstr(sl - 30), custom: !!(o.wake || o.sleep || o.workout),
+      meals: { breakfast: tstr(b), mid: tstr(m), lunch: tstr(l), pre: tstr(pre), shake: tstr(shake), dinner: tstr(dinner) } };
+  }
+  function withTimes(p, date) { const T = dayCfg(date).meals; p.meals = p.meals.map(m => ({ ...m, slot: { ...m.slot, time: T[m.slot.id] || m.slot.time } })); return p; }
+  const slotTime = (id, date = new Date()) => dayCfg(date).meals[id];
   const busyOn = (date = new Date()) => !!(S.busy && S.busy.until && Engine.fmtDate(date) <= S.busy.until);
   const phaseOf = date => { const pd = Engine.programDay(S.profile, date); return Math.max(0, Math.min(2, pd.phaseIdx || 0)); };
   const glassesTarget = () => Math.ceil(targetsNow().waterL * 4);
@@ -861,47 +935,47 @@ const App = (() => {
 
   /* ---------- walk plan ---------- */
   function walksFor(date) {
-    const r = S.reminders, ph = phaseOf(date), rest = !!WORKOUT_WEEK[Engine.weekdayIdx(date)].rest, busy = busyOn(date);
+    const c = dayCfg(date), ph = phaseOf(date), rest = !!WORKOUT_WEEK[Engine.weekdayIdx(date)].rest, busy = busyOn(date);
     const out = [];
-    if (rest) out.push({ id: 'wm', time: tstr(hm(r.wake) + 45), mins: busy ? 20 : [25, 30, 35][ph], title: 'Morning brisk walk', why: 'Rest-day cardio at ~100 steps/min — you can talk but not sing. Sunlight + steps = better recovery.' });
-    out.push({ id: 'wl', time: tstr(hm(slotTime('lunch')) + 40), mins: busy ? 8 : 10, title: 'Walk after lunch', why: 'Easy pace — digests the big lunch and kills the afternoon slump before class.' });
-    out.push({ id: 'wd', time: tstr(hm(slotTime('dinner')) + 30), mins: [10, 15, 15][ph], title: 'Walk after dinner', why: 'Slow stroll — flattens the blood-sugar spike and helps you fall asleep.' });
+    if (rest) out.push({ id: 'wm', time: tstr(hm(c.wake) + 45), mins: busy ? 20 : [25, 30, 35][ph], title: 'Morning brisk walk', why: 'Rest-day cardio at ~100 steps/min — you can talk but not sing. Sunlight + steps = better recovery.' });
+    out.push({ id: 'wl', time: tstr(hm(slotTime('lunch', date)) + 40), mins: busy ? 8 : 10, title: 'Walk after lunch', why: 'Easy pace — digests the big lunch and kills the afternoon slump before class.' });
+    out.push({ id: 'wd', time: tstr(hm(slotTime('dinner', date)) + 30), mins: [10, 15, 15][ph], title: 'Walk after dinner', why: 'Slow stroll — flattens the blood-sugar spike and helps you fall asleep.' });
     return out;
   }
   const stepsGoal = date => 4500 + walksFor(date).reduce((a, w) => a + w.mins * 100, 0);
 
   /* ---------- the day pack: food + training + yoga + walks + sleep on one timeline ---------- */
   function packFor(date) {
-    const r = S.reminders, ds = Engine.fmtDate(date), L = S.logs[ds] || {}, P = L.pack || {}, Y = L.yoga || {}, W = L.walks || {};
+    const c = dayCfg(date), ds = Engine.fmtDate(date), L = S.logs[ds] || {}, P = L.pack || {}, Y = L.yoga || {}, W = L.walks || {};
     const plan = planFor(date), w = wk(date), ph = phaseOf(date), di = Engine.weekdayIdx(date), busy = busyOn(date);
     const items = [];
-    items.push({ id: 'wake', time: r.wake, e: '☀️', title: 'Wake up + a glass of water', sub: 'Open the curtains — morning light resets your sleep clock', done: !!P.wake, kind: 'tick' });
+    items.push({ id: 'wake', time: c.wake, e: '☀️', title: 'Wake up + a glass of water', sub: 'Open the curtains — morning light resets your sleep clock', done: !!P.wake, kind: 'tick' });
     const fid = MORNING_FLOW[di], mins = busy ? 5 : flowMinutes(fid, ph);
     const fl = FLOWS[fid];
-    items.push({ id: 'yoga', time: tstr(hm(r.wake) + 15), e: fl.e, title: `${fl.name}${busy ? ' (5-min Surya)' : ''}`, sub: `${mins} min · ${fl.list.slice(0, 4).map(([k]) => YOGA[k].name).join(', ')}…`, done: !!Y.morning, kind: 'yoga', flow: busy ? 'sunrise' : fid, slot: 'morning',
+    items.push({ id: 'yoga', time: tstr(hm(c.wake) + 15), e: fl.e, title: `${fl.name}${busy ? ' (5-min Surya)' : ''}`, sub: `${mins} min · ${fl.list.slice(0, 4).map(([k]) => YOGA[k].name).join(', ')}…`, done: !!Y.morning, kind: 'yoga', flow: busy ? 'sunrise' : fid, slot: 'morning',
       nt: `${fl.e} Morning yoga: ${fl.name}`, nb: `${mins} min on an empty stomach — ${3 + ph} Surya Namaskar rounds + asanas. Open GainForge to follow the moving figures.` });
     walksFor(date).forEach(x => items.push({ id: x.id, time: x.time, e: '🚶', title: `${x.title} · ${x.mins} min`, sub: x.why, done: !!W[x.id], kind: 'walk', mins: x.mins,
       nt: `🚶 ${x.title}: ${x.mins} min`, nb: `${x.why} Tap to start the walk timer. Today's step goal: ${stepsGoal(date).toLocaleString('en-IN')}.` }));
     plan.meals.forEach(m => items.push({ id: 'm_' + m.slot.id, time: m.slot.time, e: m.slot.icon, title: m.name, sub: `${m.slot.label} · ${r0(m.total.kcal)} kcal · ${r0(m.total.p)} g protein`, done: !!(L.meals || {})[m.slot.id], kind: 'meal', slot: m.slot.id }));
-    if ((S.supp || {}).creatine) items.push({ id: 'cr', time: tstr(hm(slotTime('lunch')) + 5), e: '💊', title: 'Creatine 3–5 g with lunch', sub: 'Every day, rest days too — consistency matters, timing doesn\'t', done: !!P.cr, kind: 'tick', nt: '💊 Creatine with lunch', nb: '3–5 g creatine monohydrate in water or your dal/curd. Every day.' });
+    if ((S.supp || {}).creatine) items.push({ id: 'cr', time: tstr(hm(slotTime('lunch', date)) + 5), e: '💊', title: 'Creatine 3–5 g with lunch', sub: 'Every day, rest days too — consistency matters, timing doesn\'t', done: !!P.cr, kind: 'tick', nt: '💊 Creatine with lunch', nb: '3–5 g creatine monohydrate in water or your dal/curd. Every day.' });
     if (!w.rest) {
       const L2 = S.logs[ds] || {}, done = Object.values(L2.sets || {}).reduce((a, b) => a + b, 0), total = w.list.reduce((a, e) => a + e.sets, 0);
-      items.push({ id: 'wo', time: r.workoutTime, e: '💪', title: `Workout · ${w.title}`, sub: `${w.focus} · ${done}/${total} sets`, done: done >= total, kind: 'go', go: 'train' });
-      if ((S.supp || {}).whey) items.push({ id: 'wh', time: tstr(hm(r.workoutTime) + 60), e: '🥤', title: '1 scoop whey after training', sub: 'Add it to milk or your evening shake', done: !!P.wh, kind: 'tick', nt: '🥤 Post-workout protein', nb: '1 scoop whey (24 g protein) in milk. Skip it if you already hit protein today.' });
+      items.push({ id: 'wo', time: c.workout, e: '💪', title: `Workout · ${w.title}`, sub: `${w.focus} · ${done}/${total} sets`, done: done >= total, kind: 'go', go: 'train' });
+      if ((S.supp || {}).whey) items.push({ id: 'wh', time: tstr(hm(c.workout) + 60), e: '🥤', title: '1 scoop whey after training', sub: 'Add it to milk or your evening shake', done: !!P.wh, kind: 'tick', nt: '🥤 Post-workout protein', nb: '1 scoop whey (24 g protein) in milk. Skip it if you already hit protein today.' });
     }
-    items.push({ id: 'vaj', time: tstr(hm(slotTime('dinner')) + 20), e: '⚡', title: 'Vajrasana · 5 min', sub: 'Sit on your heels after dinner — the one asana made for after meals', done: !!Y.digest, kind: 'yoga', flow: 'digest', slot: 'digest',
+    items.push({ id: 'vaj', time: tstr(hm(slotTime('dinner', date)) + 20), e: '⚡', title: 'Vajrasana · 5 min', sub: 'Sit on your heels after dinner — the one asana made for after meals', done: !!Y.digest, kind: 'yoga', flow: 'digest', slot: 'digest',
       nt: '⚡ Vajrasana time (5 min)', nb: 'Sit on your heels with a straight back for 5 minutes. Helps digest your big dinner.' });
-    items.push({ id: 'night', time: r.mindTime, e: '🌙', title: 'Bedtime unwind · 8 min', sub: 'Wind-relieving pose, forward bend, bridge, shavasana', done: !!Y.night || (S.mind[ds] || 0) > 0, kind: 'yoga', flow: 'night', slot: 'night' });
-    items.push({ id: 'sleep', time: r.sleep, e: '😴', title: 'Lights off — aim for 8 h', sub: 'Phone away. Muscle is built while you sleep.', done: !!P.sleep, kind: 'tick', nt: '😴 Lights off — bedtime', nb: 'Put the phone away. 8 hours tonight = more muscle and a bigger appetite tomorrow.' });
-    const wakeM = hm(r.wake), key = x => { const m = hm(x.time); return m < wakeM ? m + 1440 : m; };
+    items.push({ id: 'night', time: c.mind, e: '🌙', title: 'Bedtime unwind · 8 min', sub: 'Wind-relieving pose, forward bend, bridge, shavasana', done: !!Y.night || (S.mind[ds] || 0) > 0, kind: 'yoga', flow: 'night', slot: 'night' });
+    items.push({ id: 'sleep', time: c.sleep, e: '😴', title: 'Lights off — aim for 8 h', sub: 'Phone away. Muscle is built while you sleep.', done: !!P.sleep, kind: 'tick', nt: '😴 Lights off — bedtime', nb: 'Put the phone away. 8 hours tonight = more muscle and a bigger appetite tomorrow.' });
+    const wakeM = hm(c.wake), key = x => { const m = hm(x.time); return m < wakeM ? m + 1440 : m; };
     return items.sort((a, b) => key(a) - key(b));
   }
 
   let packAll = false;
-  function packCard(now) {
+  function packCard(now, full) {
     const items = packFor(now), done = items.filter(x => x.done).length, nowM = now.getHours() * 60 + now.getMinutes();
     const nextIdx = items.findIndex(x => !x.done && hm(x.time) >= nowM - 60);
-    const show = packAll ? items : items.filter((x, i) => i >= Math.max(0, (nextIdx < 0 ? items.length : nextIdx) - 1)).slice(0, 5);
+    const show = packAll || full ? items : items.filter((x, i) => i >= Math.max(0, (nextIdx < 0 ? items.length : nextIdx) - 1)).slice(0, 5);
     const pct = done / items.length;
     return `<div class="card pack">
       <div class="row between"><div><div class="pack-h">🎒 Today's pack</div><div class="small muted">Food · yoga · walks · training · sleep — in order</div></div>
@@ -915,7 +989,7 @@ const App = (() => {
           <div class="tl-time">${x.time}</div><div class="tl-dot" data-pk="${x.id}" role="button" aria-label="mark done">${x.done ? '✓' : x.e}</div>
           <div class="tl-body" data-pk="${x.id}"><div class="tl-t">${esc(x.title)}</div><div class="small muted">${esc(x.sub)}</div></div>${act}</div>`;
       }).join('')}</div>
-      <button class="linkbtn" data-act="packAll">${packAll ? '▴ Show less' : `▾ Show the whole day (${items.length})`}</button>
+      ${full ? '' : `<button class="linkbtn" data-act="packAll">${packAll ? '▴ Show less' : `▾ Show the whole day (${items.length})`}</button>`}
     </div>`;
   }
   function togglePack(id) {
@@ -946,21 +1020,29 @@ const App = (() => {
       <button class="btn small" data-yflow="${id}" data-yslot="${id === MORNING_FLOW[di] ? 'morning' : id}">▶ Start</button></div>
       <div class="flow-chips">${f.list.map(([k, d]) => `<span>${YOGA[k].e} ${YOGA[k].name.split(' (')[0]} <i>${doseOf(k, d, ph).txt}</i></span>`).join('')}</div></div>`; };
     const surD = (S.logs ? Object.values(S.logs).reduce((a, L) => a + (L.surya || 0), 0) : 0);
-    return `
+    const yseg = `<div class="seg">${[['flows', '🧘 Flows'], ['library', '📖 Pose library']].map(([k, l]) => `<button data-ymode="${k}" class="${yogaMode === k ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+    if (yogaMode === 'library') return `${yseg}
+    <div class="section-title">Asana library · ${Object.keys(YOGA).length} poses</div>
+    ${yogaLibrary()}`;
+    return `${yseg}
     <div class="card hero">
       <div class="pill green">🕉️ Yoga · ${['Foundation', 'Build', 'Peak'][ph]}</div>
-      <div style="font-size:22px;font-weight:800;margin-top:10px">Traditional yoga for a stronger body</div>
-      <p class="small" style="color:var(--text2);margin:6px 0 0">Mornings: Surya Namaskar + asanas matched to today's workout. After dinner: Vajrasana. At night: an unwind flow. Every pose has a moving figure to copy.</p>
+      <div style="font-size:22px;font-weight:800;margin-top:12px">Traditional yoga for a stronger body</div>
+      <p class="small" style="color:var(--text2);margin:8px 0 0">Mornings: Surya Namaskar + asanas matched to today's workout. After dinner: Vajrasana. At night: an unwind flow. Every pose has a moving figure to copy.</p>
       <div class="grid3" style="margin-top:12px"><div class="stat"><b>${surD}</b><span>Surya rounds</span></div><div class="stat"><b>${Y.morning ? '✓' : '–'}</b><span>today's flow</span></div><div class="stat"><b>${Object.values(S.logs).filter(L => (L.yoga || {}).morning).length}</b><span>flows done</span></div></div>
     </div>
     <div class="section-title">Today's flows</div>
     <div class="card">${fl(MORNING_FLOW[di])}${fl('digest')}${fl('night')}${WORKOUT_WEEK[di].rest ? '' : fl('desi')}</div>
     <div class="section-title">Other flows</div>
     <div class="card">${Object.keys(FLOWS).filter(id => ![MORNING_FLOW[di], 'digest', 'night', 'desi'].includes(id)).map(fl).join('')}</div>
-    <div class="section-title">Asana library · ${Object.keys(YOGA).length} poses</div>
-    ${Object.entries(YOGA).map(([k, y]) => `<div class="ex">
+    <button class="card trophy-cta" data-ymode="library"><span>📖</span><div style="flex:1"><b>Pose library</b><div class="small muted">${Object.keys(YOGA).length} asanas with moving figures and steps</div></div>${IC('chevron-right')}</button>`;
+  }
+  let yogaMode = 'flows';
+  function yogaLibrary() {
+    const ph = phaseOf(new Date());
+    return `${Object.entries(YOGA).map(([k, y]) => `<div class="ex">
       <div class="row between"><div><div class="name">${y.e} ${y.name}</div><div class="small muted">${y.sk}</div></div><span class="pill">${y.hold ? (k === 'surya' ? '1 min/round' : `${y.hold >= 120 ? y.hold / 60 + ' min' : y.hold + 's'}${y.unit === 'side' ? '/side' : ''}`) : y.reps}</span></div>
-      <div class="small" style="color:var(--text2);margin-top:6px">${y.why}</div>
+      <div class="small" style="color:var(--text2);margin-top:8px">${y.why}</div>
       <div class="figwrap">${Fig.svg(k)}${y.seq ? `<div class="seqcap" data-seqcap="${k}">${y.seq[0]}</div>` : ''}</div>
       <div class="ex-actions"><button class="exbtn" data-form="${k}">${openForm.has(k) ? '▴ Hide steps' : '📋 How to do it'}</button>${y.hold ? `<button class="exbtn" data-hold="${k === 'surya' ? 180 : y.hold * (y.unit === 'side' ? 2 : 1)}" data-label="${y.name}">▶ ${k === 'surya' ? '3-round' : ''} timer</button>` : ''}</div>
       ${openForm.has(k) ? `<div class="form"><ol>${y.s.map(x => `<li>${x}</li>`).join('')}</ol><div class="mist">⚠️ <b>Careful:</b> ${y.x}</div></div>` : ''}
@@ -980,7 +1062,7 @@ const App = (() => {
     const intro = () => {
       body.innerHTML = `<div class="small muted" style="margin:4px 0 12px">${f.when} · about ${Math.round(total / 60)} min · voice ${S.voice ? 'on' : 'off'}</div>
         ${steps.map((s, i) => `<div class="kv"><span>${i + 1}. ${s.y.e} ${s.y.name}</span><b>${s.txt}</b></div>`).join('')}
-        <div style="height:14px"></div><button class="btn" data-ystart>▶ Start guided flow</button>
+        <div style="height:16px"></div><button class="btn" data-ystart>▶ Start guided flow</button>
         <div style="height:8px"></div><button class="btn ghost" data-ydone>✓ I already did it</button>`;
       body.querySelector('[data-ystart]').onclick = () => run(0);
       body.querySelector('[data-ydone]').onclick = finish;
@@ -1071,13 +1153,13 @@ const App = (() => {
     const weak = hist.length >= 2 && last2.every(([, v]) => v < lo) && li > 0;
     return `<div class="ovl">
       <div class="row between"><span class="small muted">Level ${li + 1}/${lad.length}</span>
-        <span class="row" style="gap:6px"><button class="mini" data-lv="${e.key}" data-dir="-1" ${li <= 0 ? 'disabled' : ''} aria-label="easier">◀</button><b class="small">${lad[li]}</b><button class="mini" data-lv="${e.key}" data-dir="1" ${li >= lad.length - 1 ? 'disabled' : ''} aria-label="harder">▶</button></span></div>
+        <span class="row" style="gap:8px"><button class="mini" data-lv="${e.key}" data-dir="-1" ${li <= 0 ? 'disabled' : ''} aria-label="easier">◀</button><b class="small">${lad[li]}</b><button class="mini" data-lv="${e.key}" data-dir="1" ${li >= lad.length - 1 ? 'disabled' : ''} aria-label="harder">▶</button></span></div>
       <div class="row between" style="margin-top:8px"><span class="small">${isT ? 'Best hold (s)' : 'Reps in your last set'}</span>
-        <span class="row" style="gap:6px"><button class="mini" data-rp="${e.key}" data-dv="${isT ? -5 : -1}">−</button><b class="repn">${cur}</b><button class="mini" data-rp="${e.key}" data-dv="${isT ? 5 : 1}">+</button>
+        <span class="row" style="gap:8px"><button class="mini" data-rp="${e.key}" data-dv="${isT ? -5 : -1}">−</button><b class="repn">${cur}</b><button class="mini" data-rp="${e.key}" data-dv="${isT ? 5 : 1}">+</button>
         <button class="mini ok ${today != null ? 'on' : ''}" data-rp="${e.key}" data-dv="0">${today != null ? '✓' : 'Log'}</button></span></div>
-      ${hist.length ? `<div class="small muted" style="margin-top:6px">History: ${hist.slice(-5).map(([d, v]) => `<b>${v}</b>`).join(' → ')} · goal ${goal}${isT ? 's' : ''}</div>` : `<div class="small muted" style="margin-top:6px">Log your reps each session. Hit ${goal}${isT ? 's' : ''} twice in a row → level up.</div>`}
+      ${hist.length ? `<div class="small muted" style="margin-top:8px">History: ${hist.slice(-5).map(([d, v]) => `<b>${v}</b>`).join(' → ')} · goal ${goal}${isT ? 's' : ''}</div>` : `<div class="small muted" style="margin-top:8px">Log your reps each session. Hit ${goal}${isT ? 's' : ''} twice in a row → level up.</div>`}
       ${ready ? `<button class="levelup" data-lv="${e.key}" data-dir="1">🎯 Ready! Level up to <b>${lad[li + 1]}</b></button>` : ''}
-      ${weak ? `<div class="small" style="color:var(--accent2);margin-top:6px">Struggling below ${lo}? Drop to <b>${lad[li - 1]}</b> and build back up — no shame.</div>` : ''}
+      ${weak ? `<div class="small" style="color:var(--accent2);margin-top:8px">Struggling below ${lo}? Drop to <b>${lad[li - 1]}</b> and build back up — no shame.</div>` : ''}
     </div>`;
   }
 
@@ -1150,10 +1232,11 @@ const App = (() => {
     else if (fresh.length) { const b = fresh[0]; celebrate(`${b[1]} Badge unlocked: ${b[2]}`); }
     localStorage.setItem(KEY, JSON.stringify(S));
   }
-  function celebrate(msg) { toast(msg); confetti(); try { navigator.vibrate && navigator.vibrate([60, 40, 120]); } catch (e) {} }
+  function celebrate(msg) { toast(msg); if (S.ui.celebrate && S.ui.motion) confetti(); buzz('done'); }
   function confetti() {
     const box = document.createElement('div'); box.className = 'confetti';
-    const cols = ['#c6f432', '#ffb84d', '#5ad1ff', '#ff6b8b', '#a78bfa', '#ffffff'];
+    const acc = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#c6f432';
+    const cols = [acc, '#ffb84d', '#5ad1ff', '#ff6b8b', '#a78bfa', '#ffffff'];
     box.innerHTML = Array.from({ length: 46 }, (_, i) => `<i style="left:${Math.random() * 100}%;background:${cols[i % cols.length]};animation-delay:${Math.random() * 0.4}s;animation-duration:${1.4 + Math.random() * 1.2}s;transform:rotate(${Math.random() * 360}deg)"></i>`).join('');
     document.body.appendChild(box); setTimeout(() => box.remove(), 3200);
   }
@@ -1166,9 +1249,9 @@ const App = (() => {
     const li = levelInfo(), st = stats(), B = S.badges || {};
     const sh = openSheet(`<div class="row between"><h2 style="margin:0">🏆 Trophies</h2><button class="icon-btn" data-close>✕</button></div>
       <div class="card hero" style="margin-top:12px"><div class="row between"><div><div class="small muted">Level ${li.n + 1}</div><div class="big">${li.name}</div></div><div style="text-align:right"><div class="big" style="color:var(--accent)">${li.xp.toLocaleString('en-IN')}</div><div class="small muted">total XP</div></div></div>
-        <div class="bar" style="height:10px;margin-top:10px"><i style="width:${li.pct * 100}%;background:linear-gradient(90deg,var(--ring1),var(--ring2))"></i></div>
-        <div class="small muted" style="margin-top:6px">${li.span - li.into} XP to ${LEVELS[Math.min(LEVELS.length - 1, li.n + 1)]}</div></div>
-      <div class="small muted" style="margin:6px 2px 10px">XP: meal 10 · set 4 · yoga flow 15 · walk 10 · glass 2 · mind minute 2 · badge 25 · perfect day 50</div>
+        <div class="bar" style="height:12px;margin-top:12px"><i style="width:${li.pct * 100}%;background:linear-gradient(90deg,var(--ring1),var(--ring2))"></i></div>
+        <div class="small muted" style="margin-top:8px">${li.span - li.into} XP to ${LEVELS[Math.min(LEVELS.length - 1, li.n + 1)]}</div></div>
+      <div class="small muted" style="margin:8px 4px 12px">XP: meal 10 · set 4 · yoga flow 15 · walk 10 · glass 2 · mind minute 2 · badge 25 · perfect day 50</div>
       <div class="badges">${BADGES.map(([id, e, n, d]) => `<div class="badge ${B[id] ? 'on' : ''}"><div class="be">${e}</div><b>${n}</b><span>${B[id] ? 'Unlocked ' + B[id].slice(5) : d}</span></div>`).join('')}</div>
       <div class="section-title">This week's report card</div>${reportCard()}`);
     sh.querySelector('[data-close]').onclick = closeSheet;
@@ -1198,7 +1281,7 @@ const App = (() => {
     const TIP = { Calories: 'Use the ⚡ catch-up card on Today in the evening — a mass shake closes most gaps.', Protein: 'Add 2 boiled eggs or 50 g soya to one meal a day.', Workouts: 'Set the workout for the same time daily — the alarm is already on.', Water: 'Keep a filled 1 L bottle on your desk and tap glasses as you go.', Sleep: 'Lights off at your bedtime reminder; no phone in bed.', 'Yoga & walks': 'Do the 10-min walk right after lunch — it\'s the easiest win.' };
     return `<div class="card report"><div class="row between"><div><div class="small muted">Last ${days} day${days > 1 ? 's' : ''}</div><div style="font-weight:800;font-size:18px">Overall</div></div><div class="grade g${grade(avg)[0]}">${grade(avg)}</div></div>
       ${rows.map(([e, n, v, d]) => `<div class="rc-row"><span>${e} ${n}</span><span class="small muted">${d}</span><b class="grade sm g${grade(v)[0]}">${grade(v)}</b></div>`).join('')}
-      <div class="callout small" style="margin-top:10px">🎯 Focus next week: <b>${worst[1]}</b> — ${TIP[worst[1]]}</div></div>`;
+      <div class="callout small" style="margin-top:12px">🎯 Focus next week: <b>${worst[1]}</b> — ${TIP[worst[1]]}</div></div>`;
   }
 
   /* ---------- calorie catch-up ---------- */
@@ -1246,7 +1329,7 @@ const App = (() => {
       return q ? `<div class="cu"><div><div class="small muted">${m.slot.label}: instead of ${esc(m.name)}</div><b>${q.e} ${esc(q.name)}</b><div class="small muted">${q.time} min · ${r0(q.mac.kcal)} kcal · ${r0(q.mac.p)} g P</div></div><button class="btn small" data-qswap="${m.slot.id}:${q.id}">Use</button></div>` : '';
     }).join('');
     return `<div class="card busy"><div class="row between"><h3 style="margin:0">📚 Busy mode until ${S.busy.until.slice(5)}</h3><button class="mini" data-act="busyOff">Turn off</button></div>
-      <div class="small muted" style="margin:4px 0 6px">15-min workouts, 5-min yoga, box breathing for exam stress, and ≤10-min meals:</div>${rows || '<div class="small muted">All remaining meals are already quick ✓</div>'}</div>`;
+      <div class="small muted" style="margin:4px 0 8px">15-min workouts, 5-min yoga, box breathing for exam stress, and ≤10-min meals:</div>${rows || '<div class="small muted">All remaining meals are already quick ✓</div>'}</div>`;
   }
 
   /* ---------- progress photos (kept on the phone only) ---------- */
@@ -1334,7 +1417,7 @@ const App = (() => {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/json' })); a.download = name; a.click();
   }
   function restoreFrom(txt) {
-    try { const d = JSON.parse(txt); if (!d.profile) throw 0; S = { ...defaults(), ...d, reminders: { ...defaults().reminders, ...(d.reminders || {}) } }; save(); closeSheet(); applyTheme(); render(); reschedule(); toast('Restored ✓'); }
+    try { const d = JSON.parse(txt); if (!d.profile) throw 0; S = { ...defaults(), ...d, ui: { ...defaults().ui, ...(d.ui || {}) }, reminders: { ...defaults().reminders, ...(d.reminders || {}) } }; save(); closeSheet(); applyTheme(); render(); reschedule(); toast('Restored ✓'); }
     catch (e) { toast('That file is not a GainForge backup'); }
   }
 
@@ -1353,21 +1436,39 @@ const App = (() => {
     const wb = WB(); if (!wb) return;
     try { const r = await wb.consume(); if (r && r.water > 0 && r.date === todayStr()) { const L = log(); L.water = Math.min(30, (L.water || 0) + r.water); save(); render(); toast(`+${r.water} glass from the widget 💧`); } } catch (e) {}
   }
-  async function setPhoneAlarms(force) {
-    const wb = WB(); if (!wb) return false;
-    const r = S.reminders, want = { wake: r.wake, workout: r.workoutTime };
-    const have = S.alarms || {}, old = [];
+  /* ---------- alarms the app manages itself (native AlarmManager, see GainAlarms.java) ----------
+     Built from the weekly schedule for the next 14 days and re-synced whenever anything changes or the
+     app opens, so a changed time simply replaces the old alarm. No Clock-app alarms, no duplicates. */
+  const atOn = (date, hhmm) => { const [h, m] = hhmm.split(':').map(Number); const d = new Date(date); d.setHours(h, m, 0, 0); return d; };
+  function alarmPlan(days = 14) {
+    const A = S.alarm, out = [], now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    for (let i = 0; i < days; i++) {
+      const date = Engine.addDays(start, i), c = dayCfg(date), w = wk(date), fl = FLOWS[MORNING_FLOW[c.di]];
+      if (A.wake) out.push({ id: 1000 + i * 4, kind: 'wake', at: atOn(date, c.wake), title: '☀️ Good morning — time to rise',
+        body: `Glass of water, then ${busyOn(date) ? '5-min Surya Namaskar' : fl.name} (${busyOn(date) ? 5 : flowMinutes(MORNING_FLOW[c.di], phaseOf(date))} min). Breakfast at ${c.meals.breakfast}.` });
+      if (A.workout && c.workout && !w.rest) out.push({ id: 1001 + i * 4, kind: 'workout', at: atOn(date, c.workout), title: `💪 Workout: ${w.title}`,
+        body: `${w.focus} · ${w.list.length} exercises. Pre-workout snack was at ${c.meals.pre}; shake at ${c.meals.shake}.` });
+      if (A.bed) { const bt = tstr(hm(c.sleep) - 30); out.push({ id: 1002 + i * 4, kind: 'bed', at: hm(c.sleep) - 30 < hm(c.wake) ? atOn(Engine.addDays(date, 1), bt) : atOn(date, bt), title: '🌙 Wind down — lights off in 30 min',
+        body: `Phone away soon. Bed at ${c.sleep} → ${((hm(dayCfg(Engine.addDays(date, 1)).wake) - hm(c.sleep) + 1440) % 1440 / 60).toFixed(1)} h of sleep before tomorrow's ${dayCfg(Engine.addDays(date, 1)).wake} alarm.` }); }
+    }
+    return out.filter(a => a.at > now);
+  }
+  async function syncAlarms(force) {
+    const wb = WB(); if (!wb || !wb.scheduleAlarms) return null;
+    const list = alarmPlan(), key = JSON.stringify([S.alarm.snooze, list.map(a => [a.id, +a.at, a.title, a.body])]);
+    if (!force && key === syncAlarms.key) return null;
     try {
-      if (force || have.wake !== want.wake) { const [h, m] = want.wake.split(':').map(Number); await wb.setAlarm({ hour: h, minutes: m, message: 'GainForge: wake up + glass of water ☀️', days: [1, 2, 3, 4, 5, 6, 7] }); if (have.wake) old.push(`${have.wake} wake-up`); }
-      if (force || have.workout !== want.workout) { const [h, m] = want.workout.split(':').map(Number); await wb.setAlarm({ hour: h, minutes: m, message: 'GainForge: workout time 💪', days: [2, 3, 5, 6, 7] }); if (have.workout) old.push(`${have.workout} workout`); }
-      S.alarms = want; localStorage.setItem(KEY, JSON.stringify(S));
-      // the old alarm can't be removed by apps: open the Clock list so it's one tap to delete
-      if (old.length) setTimeout(() => {
-        alert(`New alarm set ⏰\n\nYour Clock app still has the old GainForge alarm (${old.join(' and ')}). It opens next — tap that alarm and delete it so you don't get both.`);
-        wb.showAlarms().catch(() => {});
-      }, 600);
-      return true;
-    } catch (e) { console.warn('alarm', e); return false; }
+      const r = await wb.scheduleAlarms({ alarms: list.map(a => ({ id: a.id, at: +a.at, title: a.title, body: a.body })), snooze: S.alarm.snooze });
+      syncAlarms.key = key; S.alarmSync = new Date().toISOString().slice(0, 16).replace('T', ' '); localStorage.setItem(KEY, JSON.stringify(S));
+      return r;
+    } catch (e) { console.warn('alarms', e); return null; }
+  }
+  // v1 put two repeating alarms in the Clock app. Android won't let apps delete those, so ask once.
+  function migrateClockAlarms() {
+    if (!S.alarms || S.alarmsMigrated || !WB()) return;
+    S.alarmsMigrated = true; localStorage.setItem(KEY, JSON.stringify(S));
+    alert(`GainForge now rings its own alarms ⏰\n\nThey follow your weekly schedule and update themselves when times change.\n\nOne last step: delete the 2 old "GainForge" alarms in your Clock app (wake-up ${S.alarms.wake || ''} and workout ${S.alarms.workout || ''}) so they don't ring twice. The Clock app opens next.`);
+    WB().showAlarms().catch(() => {});
   }
 
   /* ---------- barcode scan for packaged food ---------- */
@@ -1393,85 +1494,187 @@ const App = (() => {
   }
 
   /* ================= SETTINGS ================= */
-  function settings() {
-    const r = S.reminders;
+  let setPage = 'home';
+  const ACCENTS = [['lime', '#c6f432', 'Lime'], ['ocean', '#5cb4ff', 'Ocean'], ['violet', '#a78bfa', 'Violet'], ['amber', '#fbbf24', 'Amber'], ['rose', '#fb7185', 'Rose'], ['teal', '#2dd4bf', 'Teal']];
+  const TABNAMES = { today: 'Today', meals: 'Plan', recipes: 'Recipes', train: 'Train', shop: 'Shop', progress: 'Stats' };
+  function settings(page = 'home') {
+    setPage = page;
+    const r = S.reminders, u = S.ui, P = S.profile, t = targetsNow();
     const tg = (k, l, d) => `<div class="toggle"><div><div>${l}</div><div class="small muted">${d}</div></div><button class="switch ${r[k] ? 'on' : ''}" data-rk="${k}" aria-label="${l}"></button></div>`;
-    const sh = openSheet(`
-      <div class="row between"><h2 style="margin:0">Settings</h2><button class="icon-btn" data-close>✕</button></div>
-      <div class="section-title">Appearance</div>
-      <div class="theme-opts">${[['system', '📱 System'], ['dark', '🌙 Dark'], ['light', '☀️ Light']].map(([k, l]) => `<button data-theme="${k}" class="${S.theme === k ? 'active' : ''}">${l}</button>`).join('')}</div>
-      <div class="section-title">Lifestyle</div>
-      <div class="toggle"><div><div>🧊 No fridge</div><div class="small muted">Daily small-pack shopping, no-fridge recipes and snacks</div></div><button class="switch ${S.profile.noFridge ? 'on' : ''}" data-life="noFridge" aria-label="No fridge"></button></div>
-      <div class="toggle"><div><div>💰 Budget mode</div><div class="small muted">Eggs + soya instead of most chicken (same protein, cheaper)</div></div><button class="switch ${S.profile.budget ? 'on' : ''}" data-life="budget" aria-label="Budget mode"></button></div>
-      <div class="toggle"><div><div>📚 Exam / busy week</div><div class="small muted">7 days of 15-min workouts, 5-min yoga, ≤10-min meals</div></div><button class="switch ${busyOn() ? 'on' : ''}" data-life="busy" aria-label="Busy mode"></button></div>
-      <div class="toggle"><div><div>🔊 Voice guidance</div><div class="small muted">Spoken cues in yoga and meditation</div></div><button class="switch ${S.voice ? 'on' : ''}" data-life="voice" aria-label="Voice"></button></div>
-      <div class="section-title">Reminders ${Notify.isNative() ? '' : '<span class="pill amber">browser: only while open</span>'}</div>
-      ${tg('enabled', 'All reminders', 'Master switch')}
-      ${tg('meals', 'Meal reminders', 'At each meal time with exact quantities')}
-      ${tg('workout', 'Workout reminder', "Today's session")}
-      ${tg('water', 'Smart water reminders', 'Skipped automatically when you are on track')}
-      <div class="grid3"><div><label class="f">Every</label><select id="s_we">${[60, 90, 120].map(v => `<option value="${v}" ${r.waterEvery == v ? 'selected' : ''}>${v / 60} h</option>`).join('')}</select></div><div><label class="f">Wake up</label><input type="time" id="s_wk" value="${r.wake}"></div><div><label class="f">Sleep</label><input type="time" id="s_sl" value="${r.sleep}"></div></div>
-      ${tg('mind', 'Wind-down meditation', 'Bedtime breathing reminder')}
-      ${tg('prep', 'Tomorrow planning', 'Soaking, defrosting, fresh items to buy')}
-      ${tg('shopping', 'Weekly grocery reminder', 'Full list + budget')}
-      ${tg('weighin', 'Monday weigh-in', '07:30')}
-      ${tg('pack', 'Day-pack reminders', 'Morning yoga, walks, Vajrasana, supplements, lights-off')}
-      <div class="grid2">
-        <div><label class="f">Workout time</label><input type="time" id="s_wt" value="${r.workoutTime}"></div>
-        <div><label class="f">Tomorrow-plan time</label><input type="time" id="s_pt" value="${r.prepTime}"></div>
-        <div><label class="f">Wind-down time</label><input type="time" id="s_mt" value="${r.mindTime}"></div>
+    const uit = (k, l, d, on) => `<div class="toggle"><div><div>${l}</div><div class="small muted">${d}</div></div><button class="switch ${on ? 'on' : ''}" data-uit="${k}" aria-label="${l}"></button></div>`;
+    const life = (k, l, d, on) => `<div class="toggle"><div><div>${l}</div><div class="small muted">${d}</div></div><button class="switch ${on ? 'on' : ''}" data-life="${k}" aria-label="${l}"></button></div>`;
+    const opts = (key, list, cur) => `<div class="opt-row">${list.map(([v, l, ic]) => `<button class="opt ${String(cur) === String(v) ? 'active' : ''}" data-ui="${key}" data-v="${v}">${ic ? IC(ic) : ''}${l}</button>`).join('')}</div>`;
+    const block = (title, inner, pad = true) => `<div class="set-group-title">${title}</div><div class="set-group ${pad ? 'set-pad' : ''} set-body">${inner}</div>`;
+    const row = (pg, icon, color, title, sub, val = '') => `<button class="set-row" data-spage="${pg}"><span class="set-ic" style="background:${color}">${IC(icon)}</span><span class="lbl"><b>${title}</b><span>${sub}</span></span>${val ? `<span class="val">${val}</span>` : ''}${IC('chevron-right')}</button>`;
+    const TITLES = { home: 'Settings', appearance: 'Appearance', display: 'Text & layout', motion: 'Motion & feedback', lifestyle: 'Lifestyle', reminders: 'Reminders', week: 'Weekly schedule', alarms: 'Alarms', general: 'General', data: 'Backup & data', about: 'About' };
+    const head = `<div class="sheet-head">${page === 'home' ? '' : `<button class="icon-btn" data-sback aria-label="Back">${IC('chevron-left')}</button>`}<h2>${TITLES[page]}</h2><button class="icon-btn" data-close aria-label="Close">${IC('x')}</button></div>`;
+    const themeName = { system: 'System', dark: 'Dark', light: 'Light' }[S.theme];
+    const accName = (ACCENTS.find(a => a[0] === u.accent) || ACCENTS[0])[2];
+    const on = [r.meals, r.workout, r.water, r.mind, r.prep, r.shopping, r.weighin, r.pack].filter(Boolean).length;
+    let body = '';
+
+    if (page === 'home') body = `
+      <button class="set-profile" data-spage="profile"><span class="avatar">${esc((P.name || 'G')[0].toUpperCase())}</span>
+        <span style="flex:1;min-width:0"><b style="font-size:17px">${esc(P.name)}</b><span class="small muted" style="display:block;margin-top:4px">${P.weight} → ${P.goalWeight} kg · ${P.weeks} weeks · ${t.kcal.toLocaleString('en-IN')} kcal/day</span></span>${IC('chevron-right')}</button>
+      <div class="set-group-title">Personalise</div>
+      <div class="set-group">
+        ${row('appearance', 'palette', '#6366f1', 'Appearance', 'Theme, accent colour, icons', `${themeName} · ${accName}`)}
+        ${row('display', 'type', '#0ea5e9', 'Text & layout', 'Text size and spacing', { s: 'Small', m: 'Default', l: 'Large', xl: 'Extra large' }[u.text])}
+        ${row('motion', 'sparkles', '#a855f7', 'Motion & feedback', 'Animations, celebrations, vibration, voice')}
       </div>
-      <label class="f">Grocery day</label>
-      <select id="s_sd">${DAYS_FULL.map((d, i) => `<option value="${i}" ${r.shopDay == i ? 'selected' : ''}>${d}</option>`).join('')}</select>
-      <div style="height:12px"></div>
+      <div class="set-group-title">Your plan</div>
+      <div class="set-group">
+        ${row('week', 'calendar', '#0ea5e9', 'Weekly schedule', 'Wake, meals, workout and sleep for each day', (S.week || []).some(Boolean) ? 'Custom' : 'Smart')}
+        ${row('lifestyle', 'leaf', '#22c55e', 'Lifestyle', 'No fridge, budget, exam week', [P.noFridge && 'No fridge', P.budget && 'Budget', busyOn() && 'Busy'].filter(Boolean).join(' · ') || 'Standard')}
+        ${row('reminders', 'bell', '#f59e0b', 'Reminders', 'Meals, water, workout, yoga, sleep', r.enabled ? `${on} on` : 'Off')}
+        ${row('alarms', 'alarm-clock', '#ef4444', 'Alarms', 'Ring by themselves, follow your schedule', [S.alarm.wake && 'Wake', S.alarm.workout && 'Workout', S.alarm.bed && 'Bed'].filter(Boolean).join(' · ') || 'Off')}
+        ${row('general', 'settings-2', '#64748b', 'General', 'Start screen, calorie adjustment', TABNAMES[u.start])}
+      </div>
+      <div class="set-group-title">Data</div>
+      <div class="set-group">
+        ${row('data', 'database', '#14b8a6', 'Backup & data', S.lastBackup ? `Last auto-backup ${S.lastBackup}` : 'Export, restore, reset')}
+        ${row('about', 'info', '#78716c', 'About GainForge', `Version ${VERSION}`)}
+      </div>`;
+
+    if (page === 'appearance') body = `
+      ${block('Theme', opts('theme', [['system', 'System', 'smartphone'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']], S.theme))}
+      ${block('Accent colour', `<div class="swatches">${ACCENTS.map(([k, c, n]) => `<button class="swatch ${u.accent === k ? 'active' : ''}" data-ui="accent" data-v="${k}" aria-label="${n}"><i style="background:${c};color:#0b0d10">${IC('check')}</i></button>`).join('')}</div><div class="small muted" style="margin-top:12px">Buttons, rings, progress bars and highlights use this colour. It is tuned separately for light and dark.</div>`)}
+      ${block('Dark mode style', opts('black', [['false', 'Graphite'], ['true', 'Pure black']], u.black) + '<div class="small muted" style="margin-top:12px">Pure black saves battery on AMOLED screens.</div>')}
+      ${block('Icons', opts('icons', [['color', 'Colourful', 'palette'], ['mono', 'Accent only', 'circle']], u.icons))}`;
+
+    if (page === 'display') body = `
+      ${block('Text size', opts('text', [['s', 'Small'], ['m', 'Default'], ['l', 'Large'], ['xl', 'XL']], u.text) + '<div class="small muted" style="margin-top:12px">Scales every screen evenly, icons and spacing included.</div>')}
+      ${block('Density', opts('density', [['comfy', 'Comfortable', 'rows-3'], ['compact', 'Compact', 'layout-list']], u.density) + '<div class="small muted" style="margin-top:12px">Compact fits more on screen with tighter cards.</div>')}`;
+
+    if (page === 'motion') body = block('Feedback', `
+      ${uit('motion', 'Animations', 'Page transitions, pulsing timeline, ring fills', u.motion)}
+      ${uit('celebrate', 'Celebrations', 'Confetti for badges, level-ups and perfect days', u.celebrate)}
+      ${uit('haptics', 'Haptic feedback', 'A light tap when you tick meals, sets, water and tabs', u.haptics)}
+      ${life('voice', 'Voice guidance', 'Spoken cues in yoga and meditation', S.voice)}`, false);
+
+    if (page === 'lifestyle') body = block('Modes', `
+      ${life('noFridge', '🧊 No fridge', 'Daily small-pack shopping, no-fridge recipes and snacks', P.noFridge)}
+      ${life('budget', '💰 Budget mode', 'Eggs + soya instead of most chicken (same protein, cheaper)', P.budget)}
+      ${life('busy', '📚 Exam / busy week', '7 days of 15-min workouts, 5-min yoga, ≤10-min meals', busyOn())}`, false);
+
+    if (page === 'reminders') body = `
+      ${Notify.isNative() ? '' : '<div class="callout amber small">In the browser, reminders only work while the app is open.</div>'}
+      ${block('Notifications', `${tg('enabled', 'All reminders', 'Master switch')}${tg('meals', 'Meal reminders', 'At each meal time with exact quantities')}${tg('workout', 'Workout reminder', "Today's session")}${tg('pack', 'Day-pack reminders', 'Morning yoga, walks, Vajrasana, supplements, lights-off')}${tg('mind', 'Wind-down meditation', 'Bedtime breathing reminder')}${tg('prep', 'Tomorrow planning', 'Soaking, defrosting, fresh items to buy')}${tg('shopping', 'Weekly grocery reminder', 'Full list + budget')}${tg('weighin', 'Monday weigh-in', '07:30')}`, false)}
+      ${block('Water', `${tg('water', 'Smart water reminders', 'Skipped automatically when you are on track')}<div class="grid3" style="padding:0 16px 16px"><div><label class="f">Every</label><select id="s_we">${[60, 90, 120].map(v => `<option value="${v}" ${r.waterEvery == v ? 'selected' : ''}>${v / 60} h</option>`).join('')}</select></div><div><label class="f">Wake up</label><input type="time" id="s_wk" value="${r.wake}"></div><div><label class="f">Sleep</label><input type="time" id="s_sl" value="${r.sleep}"></div></div>`, false)}
+      ${block('Base times', `<div class="small muted">These feed the <b>Weekly schedule</b>, where each day can differ.</div><div class="grid2">
+        <div><label class="f">Base workout</label><input type="time" id="s_wt" value="${r.workoutTime}"></div>
+        <div><label class="f">Tomorrow-plan</label><input type="time" id="s_pt" value="${r.prepTime}"></div>
+        <div><label class="f">Wind-down</label><input type="time" id="s_mt" value="${r.mindTime}"></div>
+        <div><label class="f">Grocery day</label><select id="s_sd">${DAYS_FULL.map((d, i) => `<option value="${i}" ${r.shopDay == i ? 'selected' : ''}>${d}</option>`).join('')}</select></div></div>`)}
       <button class="btn" data-sv>Save reminders</button>
       <div style="height:8px"></div>
-      <button class="btn ghost" data-test>Send a test notification</button>
-      ${Notify.isNative() ? `<div style="height:8px"></div><button class="btn ghost" data-alarms>⏰ Set phone alarms again (wake-up ${r.wake} · workout ${r.workoutTime})</button>` : ''}
-      <div class="section-title">Plan</div>
-      <button class="btn ghost" data-prof>Edit profile & goal</button>
-      <div style="height:8px"></div>
-      ${S.kcalAdjust ? `<button class="btn ghost" data-adj>Reset calorie adjustment (${S.kcalAdjust > 0 ? '+' : ''}${S.kcalAdjust})</button><div style="height:8px"></div>` : ''}
-      <div class="section-title">Your data (stored only on this phone)</div>
-      <div class="small muted" style="margin:-4px 2px 8px">${S.lastBackup ? `Auto-backup on this phone: daily, last ${S.lastBackup} (keeps 7).` : 'Auto-backup runs daily in the app.'} Use Export to save a copy to Google Drive.</div>
-      <div class="grid2"><button class="btn ghost" data-expf>📤 Export file</button><label class="btn ghost">📥 Restore file<input type="file" accept=".json,application/json" id="impF" hidden></label></div>
-      <div style="height:8px"></div>
-      <div class="grid2"><button class="btn ghost" data-exp>📋 Copy as text</button><button class="btn ghost" data-imp>📋 Paste text</button></div>
-      <div style="height:8px"></div>
-      <button class="btn ghost" data-reset style="color:var(--danger)">Reset all data</button>
-      <p class="small muted" style="text-align:center;margin-top:14px">GainForge v1.0 · ${Recipes.count()} recipes</p>`);
-    sh.querySelector('[data-close]').onclick = closeSheet;
-    sh.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => { S.theme = b.dataset.theme; save(); applyTheme(); sh.querySelectorAll('[data-theme]').forEach(x => x.classList.toggle('active', x === b)); render(); });
-    sh.querySelectorAll('[data-rk]').forEach(b => b.onclick = () => { r[b.dataset.rk] = !r[b.dataset.rk]; b.classList.toggle('on', r[b.dataset.rk]); });
-    sh.querySelector('[data-sv]').onclick = async () => {
-      r.workoutTime = sh.querySelector('#s_wt').value || '18:00'; r.prepTime = sh.querySelector('#s_pt').value || '21:30'; r.shopDay = +sh.querySelector('#s_sd').value;
-      r.waterEvery = +sh.querySelector('#s_we').value; r.wake = sh.querySelector('#s_wk').value || '07:00'; r.sleep = sh.querySelector('#s_sl').value || '23:00'; r.mindTime = sh.querySelector('#s_mt').value || '22:30';
-      save(); if (r.enabled) await Notify.requestPermission().catch(() => {});
-      setPhoneAlarms(false);
-      const n = await Notify.scheduleAll(S).catch(() => 0);
-      closeSheet(); render(); toast(r.enabled ? `${n} reminders scheduled 🔔` : 'Reminders off');
-    };
-    sh.querySelector('[data-test]').onclick = async () => { const ok = await Notify.requestPermission().catch(() => false); if (!ok) return toast('Notifications are blocked — allow them in phone settings'); await Notify.test(); toast('Test sent — arrives in ~3 s'); };
-    sh.querySelector('[data-prof]').onclick = () => onboarding(true);
-    const adj = sh.querySelector('[data-adj]'); if (adj) adj.onclick = () => { S.kcalAdjust = 0; save(); closeSheet(); render(); reschedule(); };
+      <button class="btn ghost" data-test>Send a test notification</button>`;
+
+    if (page === 'week') {
+      const td = Engine.weekdayIdx(new Date());
+      body = `<div class="callout small">✨ <b>Smart schedule:</b> college days use your base times, weekends let you sleep in an hour, and meals, walks, yoga, reminders and alarms all follow each day automatically. Change any day below — everything else re-plans itself.</div>
+      ${DAYS_FULL.map((d, i) => { const c = dayCfg(i), w = WORKOUT_WEEK[i]; return `<div class="set-group set-pad wk-day" data-wkday="${i}">
+        <div class="row between"><div><b>${d}</b>${i === td ? ' <span class="pill green">Today</span>' : ''}<div class="small muted">${c.train ? '💪 ' + w.title : '🚶 Rest day · walk + yoga'}</div></div>${c.custom ? `<button class="mini" data-wkreset="${i}">Smart</button>` : '<span class="pill">auto</span>'}</div>
+        <div class="grid3" style="margin-top:4px"><div><label class="f">Wake up</label><input type="time" data-wk="wake" value="${c.wake}"></div><div><label class="f">Workout</label><input type="time" data-wk="workout" value="${c.workout || ''}" ${c.train ? '' : 'disabled placeholder="rest"'}></div><div><label class="f">Sleep</label><input type="time" data-wk="sleep" value="${c.sleep}"></div></div>
+        <div class="small muted wk-meals" style="margin-top:12px">🍽️ ${Object.entries(c.meals).map(([k, v]) => `${SLOTS.find(s => s.id === k).label.split(' ')[0]} ${v}`).join(' · ')}</div>
+      </div>`; }).join('')}
+      <div class="grid2"><button class="btn ghost" data-wkcopy>Copy Monday to Tue–Fri</button><button class="btn ghost" data-wkall>Reset all to smart</button></div>`;
+    }
+
+    if (page === 'alarms') {
+      const A = S.alarm, nx = alarmPlan(7);
+      body = `
+      ${block('Alarms that ring', `${['wake', 'workout', 'bed'].map(k => `<div class="toggle"><div><div>${{ wake: '☀️ Wake-up', workout: '💪 Workout', bed: '🌙 Wind-down (30 min before bed)' }[k]}</div><div class="small muted">${{ wake: 'Every day at that day\'s wake time', workout: 'Training days only, at that day\'s workout time', bed: 'A gentle nudge to put the phone away' }[k]}</div></div><button class="switch ${A[k] ? 'on' : ''}" data-alk="${k}" aria-label="${k}"></button></div>`).join('')}`, false)}
+      ${block('Snooze', opts('snooze', [[5, '5 min'], [10, '10 min'], [15, '15 min']], A.snooze))}
+      ${block('Next 7 days', nx.length ? nx.slice(0, 12).map(a => `<div class="kv"><span>${a.title.split(' — ')[0].replace(/:.*/, '')}</span><b>${DAYS[Engine.weekdayIdx(a.at)]} ${String(a.at.getHours()).padStart(2, '0')}:${String(a.at.getMinutes()).padStart(2, '0')}</b></div>`).join('') : '<p class="small muted" style="margin:0">No alarms on — turn one on above.</p>')}
+      <div id="alStat"></div>
+      <p class="small muted" style="margin:0 4px 16px">GainForge keeps these alarms itself: they ring on the alarm volume (even on silent), show a full-screen Snooze / Dismiss screen, come back after a restart, and update on their own when your schedule changes.${S.alarmSync ? ` Last synced ${S.alarmSync}.` : ''}</p>
+      ${Notify.isNative() ? '<button class="btn ghost" data-testalarm>⏰ Ring a test alarm in 5 seconds</button>' : '<div class="callout amber small">Alarms ring in the Android app only.</div>'}`;
+    }
+
+    if (page === 'general') body = `
+      ${block('Open the app on', opts('start', Object.entries(TABNAMES), u.start))}
+      ${block('Your plan', `<button class="btn ghost" data-prof>Edit profile & goal</button>${S.kcalAdjust ? `<div style="height:8px"></div><button class="btn ghost" data-adj>Reset calorie adjustment (${S.kcalAdjust > 0 ? '+' : ''}${S.kcalAdjust} kcal)</button>` : ''}`)}`;
+
+    if (page === 'data') body = `
+      ${block('Backups', `<div class="small muted" style="margin-bottom:12px">${S.lastBackup ? `Auto-backup on this phone runs daily (keeps 7). Last: ${S.lastBackup}.` : 'Auto-backup runs daily in the app.'} Use Export to keep a copy in Google Drive.</div>
+        <div class="grid2"><button class="btn ghost" data-expf>📤 Export file</button><label class="btn ghost">📥 Restore file<input type="file" accept=".json,application/json" id="impF" hidden></label></div>
+        <div style="height:8px"></div>
+        <div class="grid2"><button class="btn ghost" data-exp>📋 Copy as text</button><button class="btn ghost" data-imp>📋 Paste text</button></div>`)}
+      ${block('Danger zone', `<div class="small muted" style="margin-bottom:12px">Deletes your profile, logs, weights and photos from this phone.</div><button class="btn danger" data-reset>Reset all data</button>`)}`;
+
+    if (page === 'about') body = `
+      <div style="text-align:center;margin:8px 0 20px"><div class="logo about-logo">${IC('dumbbell')}</div><h2>Gain<span style="color:var(--accent)">Forge</span></h2><div class="small muted">Version ${VERSION} · ${Recipes.count().toLocaleString('en-IN')} recipes · ${Object.keys(YOGA).length} yoga poses</div></div>
+      ${block('Credits', `<div class="kv"><span>Icons</span><b>Lucide · ISC licence</b></div><div class="kv"><span>Food lookups</span><b>Open Food Facts</b></div><div class="kv"><span>Barcode</span><b>Google ML Kit</b></div>`)}
+      <button class="btn ghost" data-repo>View the code on GitHub</button>
+      <p class="small muted" style="text-align:center;margin-top:16px">General fitness guidance for a healthy young adult, not medical advice.</p>`;
+
+    const sh = openSheet(head + body);
+    const q = s => sh.querySelector(s);
+    q('[data-close]').onclick = closeSheet;
+    if (q('[data-sback]')) q('[data-sback]').onclick = () => settings('home');
+    sh.querySelectorAll('[data-spage]').forEach(b => b.onclick = () => { buzz(); b.dataset.spage === 'profile' ? onboarding(true) : settings(b.dataset.spage); });
+    sh.querySelectorAll('[data-ui]').forEach(b => b.onclick = () => {
+      const k = b.dataset.ui, raw = b.dataset.v, v = raw === 'true' ? true : raw === 'false' ? false : raw;
+      if (k === 'theme') S.theme = v; else if (k === 'snooze') { S.alarm.snooze = +v; reschedule(); } else S.ui[k] = v;
+      sh.querySelectorAll(`[data-ui="${k}"]`).forEach(x => x.classList.toggle('active', x === b));
+      buzz(); save(); applyTheme(); render();
+    });
+    sh.querySelectorAll('[data-uit]').forEach(b => b.onclick = () => { const k = b.dataset.uit; S.ui[k] = !S.ui[k]; b.classList.toggle('on', S.ui[k]); buzz(); save(); applyTheme(); });
+    sh.querySelectorAll('[data-rk]').forEach(b => b.onclick = () => { r[b.dataset.rk] = !r[b.dataset.rk]; b.classList.toggle('on', r[b.dataset.rk]); buzz(); });
     sh.querySelectorAll('[data-life]').forEach(b => b.onclick = () => {
       const k = b.dataset.life;
       if (k === 'voice') S.voice = !S.voice;
       else if (k === 'busy') S.busy = busyOn() ? null : { until: Engine.fmtDate(Engine.addDays(new Date(), 6)) };
       else S.profile[k] = !S.profile[k];
       b.classList.toggle('on', k === 'voice' ? S.voice : k === 'busy' ? busyOn() : !!S.profile[k]);
-      save(); render(); reschedule();
+      buzz(); save(); render(); if (k !== 'voice') reschedule();
       toast({ noFridge: S.profile.noFridge ? 'No-fridge mode on 🧊' : 'No-fridge mode off', budget: S.profile.budget ? 'Budget mode on 💰' : 'Budget mode off', busy: busyOn() ? 'Busy mode for 7 days 📚 — good luck!' : 'Busy mode off', voice: S.voice ? 'Voice on' : 'Voice off' }[k]);
     });
-    const al = sh.querySelector('[data-alarms]'); if (al) al.onclick = async () => { toast(await setPhoneAlarms(true) ? 'Alarms added to your Clock app ⏰' : 'Could not set alarms'); };
-    sh.querySelector('[data-expf]').onclick = exportBackup;
-    sh.querySelector('#impF').onchange = e => { const f = e.target.files[0]; if (!f) return; const rd = new FileReader(); rd.onload = () => restoreFrom(rd.result); rd.readAsText(f); };
-    sh.querySelector('[data-exp]').onclick = async () => { const txt = JSON.stringify(S); try { await navigator.clipboard.writeText(txt); toast('Backup copied — paste it into notes / WhatsApp to yourself'); } catch (e) { prompt('Copy this backup text:', txt); } };
-    sh.querySelector('[data-imp]').onclick = () => {
-      const txt = prompt('Paste your backup text:'); if (!txt) return;
-      try { const d = JSON.parse(txt); if (!d.profile) throw 0; S = { ...defaults(), ...d, reminders: { ...defaults().reminders, ...(d.reminders || {}) } }; save(); closeSheet(); applyTheme(); render(); reschedule(); toast('Restored ✓'); } catch (e) { toast('That backup text is not valid'); }
+    if (q('[data-sv]')) q('[data-sv]').onclick = async () => {
+      r.workoutTime = q('#s_wt').value || '18:00'; r.prepTime = q('#s_pt').value || '21:30'; r.shopDay = +q('#s_sd').value;
+      r.waterEvery = +q('#s_we').value; r.wake = q('#s_wk').value || '07:00'; r.sleep = q('#s_sl').value || '23:00'; r.mindTime = q('#s_mt').value || '22:30';
+      save(); if (r.enabled) await Notify.requestPermission().catch(() => {});
+      const n = await Notify.scheduleAll(S).catch(() => 0);
+      settings('home'); render(); toast(r.enabled ? `${n} reminders scheduled 🔔` : 'Reminders off');
     };
-    sh.querySelector('[data-reset]').onclick = () => { if (confirm('Delete all progress and start over? This cannot be undone.')) { localStorage.removeItem(KEY); S = defaults(); closeSheet(); Notify.scheduleAll(S).catch(() => {}); render(); } };
+    if (q('[data-test]')) q('[data-test]').onclick = async () => { const ok = await Notify.requestPermission().catch(() => false); if (!ok) return toast('Notifications are blocked — allow them in phone settings'); await Notify.test(); toast('Test sent — arrives in ~3 s'); };
+    if (q('[data-prof]')) q('[data-prof]').onclick = () => onboarding(true);
+    if (q('[data-adj]')) q('[data-adj]').onclick = () => { S.kcalAdjust = 0; save(); settings('general'); render(); reschedule(); toast('Calorie adjustment reset'); };
+    // weekly schedule editor: every change re-plans meals, reminders and alarms straight away
+    const replan = () => { clearTimeout(replan.t); replan.t = setTimeout(() => { save(); render(); reschedule(); }, 400); };
+    sh.querySelectorAll('[data-wkday] input[data-wk]').forEach(inp => inp.onchange = () => {
+      const card = inp.closest('[data-wkday]'), i = +card.dataset.wkday, k = inp.dataset.wk;
+      S.week = S.week || []; S.week[i] = { ...(S.week[i] || {}), [k]: inp.value || undefined };
+      const c = dayCfg(i);
+      card.querySelector('.wk-meals').innerHTML = '🍽️ ' + Object.entries(c.meals).map(([m, v]) => `${SLOTS.find(s => s.id === m).label.split(' ')[0]} ${v}`).join(' · ');
+      if (k === 'workout' && c.workout !== inp.value) { inp.value = c.workout; S.week[i].workout = c.workout; toast(`Workout moved to ${c.workout} — it needs 2½ h after lunch and 3 h before bed`); }
+      buzz(); replan();
+    });
+    sh.querySelectorAll('[data-wkreset]').forEach(b => b.onclick = () => { S.week[+b.dataset.wkreset] = null; save(); settings('week'); replan(); toast('Back to the smart schedule'); });
+    if (q('[data-wkall]')) q('[data-wkall]').onclick = () => { S.week = []; save(); settings('week'); replan(); toast('Smart schedule for every day ✨'); };
+    if (q('[data-wkcopy]')) q('[data-wkcopy]').onclick = () => { const m = dayCfg(0); S.week = S.week || []; for (let i = 1; i <= 4; i++) S.week[i] = { wake: m.wake, sleep: m.sleep, workout: WORKOUT_WEEK[i].rest ? undefined : m.workout }; save(); settings('week'); replan(); toast('Monday copied to Tue–Fri'); };
+    // alarms
+    sh.querySelectorAll('[data-alk]').forEach(b => b.onclick = () => { const k = b.dataset.alk; S.alarm[k] = !S.alarm[k]; b.classList.toggle('on', S.alarm[k]); buzz(); save(); reschedule(); });
+    if (page === 'alarms') {
+      const wb = WB();
+      if (wb && wb.alarmStatus) wb.alarmStatus().then(st => {
+        const miss = [!st.exact && ['exact', 'Allow GainForge to set exact alarms, or they may ring a few minutes late.'], !st.fullScreen && ['fullScreen', 'Allow full-screen alarms so the ring screen shows over the lock screen.'], !st.notifications && ['notif', 'Notifications are off for GainForge, so alarms can\'t ring.']].filter(Boolean);
+        const el = q('#alStat'); if (!el || !miss.length) return;
+        el.innerHTML = miss.map(([w, t]) => `<div class="callout amber small" style="margin-bottom:8px">⚠️ ${t} ${w === 'notif' ? '' : `<button class="linkbtn" data-alperm="${w}">Allow →</button>`}</div>`).join('');
+        el.querySelectorAll('[data-alperm]').forEach(b => b.onclick = () => wb.openAlarmSettings({ which: b.dataset.alperm }));
+      }).catch(() => {});
+    }
+    if (q('[data-testalarm]')) q('[data-testalarm]').onclick = async () => { const wb = WB(); if (!wb || !wb.testAlarm) return toast('Update the app to test alarms'); await wb.testAlarm({ sec: 5 }); toast('Test alarm rings in 5 seconds ⏰ — you can lock the phone'); };
+    if (q('[data-repo]')) q('[data-repo]').onclick = () => openLink('https://github.com/vrbalbudhe/GainForge');
+    if (q('[data-expf]')) q('[data-expf]').onclick = exportBackup;
+    if (q('#impF')) q('#impF').onchange = e => { const f = e.target.files[0]; if (!f) return; const rd = new FileReader(); rd.onload = () => restoreFrom(rd.result); rd.readAsText(f); };
+    if (q('[data-exp]')) q('[data-exp]').onclick = async () => { const txt = JSON.stringify(S); try { await navigator.clipboard.writeText(txt); toast('Backup copied — paste it into notes / WhatsApp to yourself'); } catch (e) { prompt('Copy this backup text:', txt); } };
+    if (q('[data-imp]')) q('[data-imp]').onclick = () => {
+      const txt = prompt('Paste your backup text:'); if (!txt) return;
+      try { const d = JSON.parse(txt); if (!d.profile) throw 0; S = { ...defaults(), ...d, ui: { ...defaults().ui, ...(d.ui || {}) }, reminders: { ...defaults().reminders, ...(d.reminders || {}) } }; save(); closeSheet(); applyTheme(); render(); reschedule(); toast('Restored ✓'); } catch (e) { toast('That backup text is not valid'); }
+    };
+    if (q('[data-reset]')) q('[data-reset]').onclick = () => { if (confirm('Delete all progress and start over? This cannot be undone.')) { localStorage.removeItem(KEY); S = defaults(); closeSheet(); Notify.scheduleAll(S).catch(() => {}); render(); } };
   }
 
   /* ================= RENDER & EVENTS ================= */
@@ -1483,9 +1686,20 @@ const App = (() => {
     $('#topSub').textContent = `${S.profile.name} · ${targetsNow().kcal} kcal/day${pd.started && !pd.finished ? ` · Day ${pd.dayNum}/${S.profile.weeks * 7}` : ''}`;
     document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     $('#view').innerHTML = { today: viewToday, meals: viewMeals, recipes: viewRecipes, train: viewTrain, shop: viewShop, progress: viewProgress }[tab]();
+    document.documentElement.style.setProperty('--top-h', $('.topbar').offsetHeight + 'px');
     widgetSync();
   }
-  function go(t) { tab = t; render(); window.scrollTo(0, 0); }
+  /** Render after a navigation: back to the top, with a short slide-in (only on navigation, never on data re-renders). */
+  function navRender() {
+    render(); window.scrollTo(0, 0);
+    const v = $('#view'); v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter');
+    clearTimeout(navRender.t); navRender.t = setTimeout(() => v.classList.remove('enter'), 320);
+    const a = document.querySelector('.subnav .active'); if (a) a.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }
+  function go(t) {
+    if (t === tab && getSub(t) !== SUBDEF[t] && t !== 'shop') setSub(t, SUBDEF[t]); // tapping the current tab again returns to its first page
+    tab = t; buzz(); navRender();
+  }
 
   function bind() {
     document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => go(b.dataset.tab));
@@ -1506,9 +1720,13 @@ const App = (() => {
     });
 
     $('#view').addEventListener('click', e => {
-      const el = e.target.closest('[data-pk],[data-yflow],[data-walk],[data-lv],[data-rp],[data-catch],[data-sq],[data-qswap],[data-supp],[data-pantry],[data-delph],[data-tmode],[data-mind],[data-form],[data-hold],[data-check],[data-toggle],[data-water],[data-day],[data-set],[data-shop],[data-got],[data-go],[data-swap],[data-resetday],[data-recmode],[data-rty],[data-rtag],[data-recipe],[data-delx],[data-delw],[data-act]');
+      const el = e.target.closest('[data-sub],[data-today],[data-ymode],[data-pk],[data-yflow],[data-walk],[data-lv],[data-rp],[data-catch],[data-sq],[data-qswap],[data-supp],[data-pantry],[data-delph],[data-tmode],[data-mind],[data-form],[data-hold],[data-check],[data-toggle],[data-water],[data-day],[data-set],[data-shop],[data-got],[data-go],[data-swap],[data-resetday],[data-recmode],[data-rty],[data-rtag],[data-recipe],[data-delx],[data-delw],[data-act]');
       if (!el) return;
       const d = el.dataset, L = log();
+      if (d.sub) { const [t, v] = d.sub.split(':'); if (t !== tab) tab = t; if (getSub(t) === v) return; setSub(t, v); buzz(); return navRender(); }
+      if (d.today) { todayMode = d.today; buzz(); return navRender(); }
+      if (d.ymode) { yogaMode = d.ymode; buzz(); return navRender(); }
+      if (d.check || d.set || d.water || d.got || d.pk) buzz();
       if (d.pk) { e.stopPropagation(); return togglePack(d.pk); }
       if (d.yflow) { e.stopPropagation(); return yogaSheet(d.yflow, d.yslot); }
       if (d.walk) {
@@ -1563,6 +1781,7 @@ const App = (() => {
         case 'addExtra': return extraSheet();
         case 'packAll': packAll = !packAll; return render();
         case 'trophies': return trophySheet();
+        case 'week': return settings('week');
         case 'busyOff': S.busy = null; save(); render(); reschedule(); return toast('Busy mode off');
         case 'budgetOn': S.profile.budget = true; save(); render(); reschedule(); return toast('Budget mode on 💰');
         case 'budgetOff': S.profile.budget = false; save(); render(); reschedule(); return toast('Budget mode off');
@@ -1597,16 +1816,21 @@ const App = (() => {
   }
 
   function init() {
-    bind(); render();
-    if (S.profile) { reschedule(); autoBackup(); widgetPull(); setTimeout(checkProgress, 800); if (!S.alarms) setTimeout(() => setPhoneAlarms(true), 2500); }
+    // premium icons: swap emojis for line icons wherever the UI renders text
+    new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => {
+      if (n.nodeType === 1) Icons.swap(n); else if (n.nodeType === 3 && n.parentNode) Icons.swap(n.parentNode);
+    }))).observe(document.body, { childList: true, subtree: true });
+    if (S.ui.start && S.ui.start !== 'today') tab = S.ui.start;
+    bind(); render(); Icons.swap(document.body);
+    if (S.profile) { reschedule(); autoBackup(); widgetPull(); setTimeout(checkProgress, 800); setTimeout(migrateClockAlarms, 2500); }
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (S.theme === 'system') render(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && S.profile) { render(); reschedule(); widgetPull(); autoBackup(); } });
     const capApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-    if (capApp) capApp.addListener('backButton', () => { if (sheetOpen()) closeSheet(); else if (!$('#timer').classList.contains('hidden')) { timer.end = Date.now(); } else if (tab !== 'today') go('today'); else capApp.exitApp(); });
+    if (capApp) capApp.addListener('backButton', () => { if (sheetOpen()) { if ($('#sheet [data-sback]')) settings('home'); else closeSheet(); } else if (!$('#timer').classList.contains('hidden')) { timer.end = Date.now(); } else if (getSub(tab) !== SUBDEF[tab] && tab !== 'shop') { setSub(tab, SUBDEF[tab]); navRender(); } else if (tab !== 'today') go('today'); else capApp.exitApp(); });
     if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
-  return { init, targetsNow, planFor, swapsFor, packFor, walksFor, busyOn, state: () => S };
+  return { init, dayCfg, alarmPlan, alarmsOn: () => ({ ...S.alarm, native: !!WB() }), targetsNow, planFor, swapsFor, packFor, walksFor, busyOn, state: () => S };
 })();
 
 App.init();
