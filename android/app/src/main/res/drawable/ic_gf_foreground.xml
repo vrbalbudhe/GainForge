@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GainForge dumbbell mark (lime on charcoal), adaptive-icon foreground -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.16" android:scaleY="0.16" android:translateX="13" android:translateY="13">
+        <path android:fillColor="#C6F432" android:pathData="M110,216h28a14,14 0 0 1 14,14v52a14,14 0 0 1 -14,14h-28a14,14 0 0 1 -14,-14v-52a14,14 0 0 1 14,-14z"/>
+        <path android:fillColor="#C6F432" android:pathData="M374,216h28a14,14 0 0 1 14,14v52a14,14 0 0 1 -14,14h-28a14,14 0 0 1 -14,-14v-52a14,14 0 0 1 14,-14z"/>
+        <path android:fillColor="#C6F432" android:pathData="M154,176h20a14,14 0 0 1 14,14v132a14,14 0 0 1 -14,14h-20a14,14 0 0 1 -14,-14v-132a14,14 0 0 1 14,-14z"/>
+        <path android:fillColor="#C6F432" android:pathData="M338,176h20a14,14 0 0 1 14,14v132a14,14 0 0 1 -14,14h-20a14,14 0 0 1 -14,-14v-132a14,14 0 0 1 14,-14z"/>
+        <path android:fillColor="#C6F432" android:pathData="M194,236h124a10,10 0 0 1 10,10v20a10,10 0 0 1 -10,10h-124a10,10 0 0 1 -10,-10v-20a10,10 0 0 1 10,-10z"/>
+        <path android:fillColor="#FFB547" android:pathData="M256,96l26,52l-26,-14l-26,14z"/>
+        <path android:fillColor="#FFB547" android:pathData="M256,416l-26,-52l26,14l26,-14z"/>
+    </group>
+</vector>
