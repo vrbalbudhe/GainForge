@@ -4,3 +4,5 @@ android/app/build/
 android/build/
 android/local.properties
 *.apk
+# the downloadable build linked from the README
+!release/GainForge.apk

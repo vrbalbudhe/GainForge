@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-accent="lime">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-  <meta name="theme-color" content="#0d0e10" />
+  <meta name="theme-color" content="#0a0b0d" />
   <title>GainForge</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
@@ -12,26 +12,31 @@
 <body>
   <div id="app">
     <header class="topbar">
-      <div>
-        <div class="brand">Gain<span>Forge</span></div>
-        <div class="sub" id="topSub"></div>
+      <div class="brandrow">
+        <div class="logo" data-icon="dumbbell"></div>
+        <div style="min-width:0">
+          <div class="brand">Gain<span>Forge</span></div>
+          <div class="sub" id="topSub"></div>
+        </div>
       </div>
-      <button class="icon-btn" id="settingsBtn" aria-label="Settings">⚙️</button>
+      <button class="icon-btn" id="settingsBtn" aria-label="Settings" data-icon="settings-2"></button>
     </header>
     <main id="view"></main>
     <nav class="tabbar">
-      <button data-tab="today" class="active"><span>🏠</span>Today</button>
-      <button data-tab="meals"><span>🍛</span>Plan</button>
-      <button data-tab="recipes"><span>📖</span>Recipes</button>
-      <button data-tab="train"><span>💪</span>Train</button>
-      <button data-tab="shop"><span>🛒</span>Shop</button>
-      <button data-tab="progress"><span>📈</span>Stats</button>
+      <button data-tab="today" class="active"><span data-icon="house"></span>Today</button>
+      <button data-tab="meals"><span data-icon="utensils-crossed"></span>Plan</button>
+      <button data-tab="recipes"><span data-icon="book-open"></span>Recipes</button>
+      <button data-tab="train"><span data-icon="dumbbell"></span>Train</button>
+      <button data-tab="shop"><span data-icon="shopping-cart"></span>Shop</button>
+      <button data-tab="progress"><span data-icon="chart-no-axes-combined"></span>Stats</button>
     </nav>
   </div>
   <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
-  <div id="timer" class="timer hidden"><span style="font-size:22px">⏱️</span><div style="flex:1"><div class="small muted tl">Rest</div><b>1:00</b></div><button class="btn small ghost" data-plus>+15s</button><button class="btn small" data-skip>Skip</button></div>
+  <div id="timer" class="timer hidden"><span data-icon="timer"></span><div style="flex:1"><div class="small muted tl">Rest</div><b>1:00</b></div><button class="btn small ghost" data-plus>+15s</button><button class="btn small" data-skip>Skip</button></div>
   <div id="toast" class="toast"></div>
 
+  <script src="js/icons.js"></script>
+  <script>document.querySelectorAll('[data-icon]').forEach(e => { e.innerHTML = Icons.ic(e.dataset.icon); });</script>
   <script src="js/data.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/recipes.js"></script>
