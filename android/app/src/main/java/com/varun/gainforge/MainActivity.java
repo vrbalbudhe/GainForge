@@ -11,5 +11,10 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(GainWidgetPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        // no native scroll bars on the WebView (CSS can't hide these)
+        android.webkit.WebView wv = getBridge().getWebView();
+        wv.setVerticalScrollBarEnabled(false);
+        wv.setHorizontalScrollBarEnabled(false);
+        wv.setScrollbarFadingEnabled(true);
     }
 }
